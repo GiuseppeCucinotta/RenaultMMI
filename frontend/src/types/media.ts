@@ -30,6 +30,8 @@ export interface MediaSourceAdapter {
 export interface NowPlayingFeed {
   trackName: string;
   source: string;
+  /** Stable id behind `source`, so consumers can key state to the source. */
+  sourceId: string;
   albumArt: string | null;
   artworkStatus: ArtworkStatus;
   isPlaying: boolean;

@@ -59,6 +59,7 @@ export const en = {
   media: {
     noMedia: "No Media",
     noSource: "No source",
+    openMedia: "Open media",
     sources: {
       bluetooth: "Bluetooth",
       cd: "CD",

@@ -37,6 +37,7 @@ export function useNowPlaying(
       getMessage(locale, sourceLabelKey(selectedSourceId)) ??
       sources.find((source) => source.id === selectedSourceId)?.name ??
       selectedSourceId,
+    sourceId: nowPlaying?.sourceId ?? selectedSourceId,
     albumArt: nowPlaying?.albumArtUrl ?? null,
     artworkStatus: nowPlaying?.artworkStatus ?? "unknown",
     isPlaying: nowPlaying?.isPlaying ?? false,

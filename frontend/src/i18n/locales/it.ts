@@ -61,6 +61,7 @@ export const it: Messages = {
   media: {
     noMedia: "Nessun media",
     noSource: "Nessuna sorgente",
+    openMedia: "Apri media",
     sources: {
       bluetooth: "Bluetooth",
       cd: "CD",

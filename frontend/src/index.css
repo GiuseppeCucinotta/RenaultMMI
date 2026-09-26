@@ -51,6 +51,37 @@
     }
   }
 
+  /* Album art dissolving over the previous cover on the home card. This is a
+     plain CSS animation rather than a framer-motion `initial`/`animate` pair
+     because every view is rendered inside `<AnimatePresence initial={false}>`,
+     which propagates through PresenceContext and discards the `initial` of
+     nested motion components — the new cover would snap in fully opaque. A CSS
+     animation always plays when the element is inserted. */
+  --animate-artwork-dissolve: artwork-dissolve 0.9s ease-out both;
+
+  @keyframes artwork-dissolve {
+    from {
+      opacity: 0;
+      transform: scale(1.08);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  /* Reduced-motion variant: crossfade only, no push-in, much quicker. */
+  --animate-artwork-dissolve-quick: artwork-dissolve-quick 0.2s linear both;
+
+  @keyframes artwork-dissolve-quick {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
