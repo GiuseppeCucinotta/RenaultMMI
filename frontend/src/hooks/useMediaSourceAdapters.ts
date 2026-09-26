@@ -2,22 +2,11 @@ import { DEFAULT_SOURCES } from "@/data/media";
 import { useJukeboxContext } from "@/context/jukebox";
 import { useBluetoothContext } from "@/context/bluetooth";
 import { useCdContext } from "@/context/cd";
-import type { ArtworkStatus, MediaSourceAdapter, SourceNowPlaying } from "@/types/media";
-import type { BluetoothTrack } from "@/types/bluetooth";
+import type { MediaSourceAdapter, SourceNowPlaying } from "@/types/media";
 import { useI18n } from "@/i18n";
 import demoArtwork from "@/assets/icons/apps/Music.png";
 
 const NOOP = (): void => undefined;
-
-/**
- * Bridges the Bluetooth-specific artwork lifecycle onto the generic
- * `ArtworkStatus` contract consumed by the now-playing hub.
- */
-function artworkStatusFrom(state: BluetoothTrack["artworkState"]): ArtworkStatus {
-  if (state === "ready") return "ready";
-  if (state === "loading") return "loading";
-  return "unknown";
-}
 
 export const EMPTY_ADAPTER: MediaSourceAdapter = {
   getNowPlaying: () => null,
@@ -60,14 +49,17 @@ export function useMediaSourceAdapters(): Record<string, MediaSourceAdapter> {
     // Bluetooth media belongs to the active phone: no phone, no player.
     const { media } = bluetooth.state;
     const track = media.track;
+    // The service hands out a relative `/api/artwork/<handle>.jpg`; the feed has
+    // already resolved it against the service base URL, so reuse it verbatim.
+    const { artworkUrl, artworkStatus } = bluetooth.playbackFeed;
     return {
       sourceId: "bluetooth",
       sourceName: t("media.sources.bluetooth"),
       trackTitle: track?.title ?? t("media.bluetooth.noPhoneConnected"),
       artistName: track?.artist ?? null,
       albumTitle: track?.album ?? null,
-      albumArtUrl: null,
-      artworkStatus: artworkStatusFrom(track?.artworkState ?? "none"),
+      albumArtUrl: artworkUrl,
+      artworkStatus,
       isPlaying: media.status === "playing",
     };
   };
