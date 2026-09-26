@@ -18,8 +18,8 @@ mode: primary
 permission:
   bash:
     "*": ask
-    "npm run lint *": allow
-    "npm run build *": allow
+    "pnpm lint *": allow
+    "pnpm build *": allow
     "grep *": allow
   read: allow
   edit: allow

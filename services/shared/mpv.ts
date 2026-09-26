@@ -59,7 +59,7 @@ export const defaultMpvFactory: MpvFactory = (options, args) => new Mpv(options,
 
 /**
  * Unique IPC socket per service instance. Keyed by pid so a dev-time service
- * (`npm run cd:debug`) and the Electron-spawned one never collide.
+ * (`pnpm --filter @renault-mmi/services cd:debug`) and the Electron-spawned one never collide.
  */
 export function mpvSocketPath(scope: string): string {
   return path.join(os.tmpdir(), `${scope}-mpv-${process.pid}.sock`);

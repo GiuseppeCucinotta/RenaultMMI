@@ -3,7 +3,7 @@
  *
  * Uses vite-plugin-electron's programmatic `build()` so the services get the
  * exact same Node bundling rules as the Electron main process (node builtins
- * external, npm dependencies bundled) without launching anything.
+ * external, package dependencies bundled) without launching anything.
  *
  * `node scripts/build.mjs --watch` keeps rebuilding on change; the Electron
  * dev watcher (`frontend/electron/dev-watch.ts`) restarts the affected child.

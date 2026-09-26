@@ -167,8 +167,8 @@ through `SERVICES_DIST` (`../../services/dist` in dev, `resources/services` when
 packaged) and spawns it as a child process.
 
 ```bash
-npm run dev                          # services watch + Vite dev server + Electron
-npm run build --workspace services   # build services/dist/<name>/index.js
+pnpm dev                                          # services watch + Vite dev server + Electron
+pnpm --filter @renault-mmi/services build          # build services/dist/<name>/index.js
 ```
 
 To test the service without the app:

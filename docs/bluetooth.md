@@ -184,7 +184,7 @@ off on this system" instead of an empty list.
 
 ## Testing without hardware
 
-- `npm test --workspace services` runs the unit suites: device classification/filtering, the pairing
+- `pnpm --filter @renault-mmi/services test` runs the unit suites: device classification/filtering, the pairing
   state machine and error mapping, the primary-phone policy, state mapping and
   the service routes. They use `services/test/fake-bluez.ts`, a structural fake of
   `BlueZClient`, so no D-Bus and no phone are needed.

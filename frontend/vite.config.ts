@@ -9,10 +9,12 @@ const ROOT = process.cwd();
 const esmodule = true;
 
 const require = createRequire(path.join(ROOT, "package.json"));
-// vite-plugin-electron resolves `electron` from its own location, but npm
-// workspaces hoist the plugin to the repo root while `electron` stays under
-// frontend/node_modules. Resolve the package from here and hand the absolute
-// entry path to the plugin's startup() so the launch never depends on layout.
+// vite-plugin-electron does not declare `electron` as a dependency or a peer:
+// it resolves the binary from its own location with a bare require, which no
+// package manager can wire up (pnpm's isolated node_modules makes it impossible
+// by construction). Resolve the package from this workspace and hand the
+// absolute entry path to the plugin's startup() so the launch never depends on
+// the node_modules layout.
 const ELECTRON_ENTRY = require.resolve("electron");
 
 interface ElectronOnstartArgs {

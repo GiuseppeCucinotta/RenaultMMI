@@ -91,7 +91,7 @@ unless `TRIP_DEV` (or `TRIP_DEV_SIMULATE`) is set.
 
 Seeded drives stack backwards in time before the earliest existing trip, so seeding repeatedly
 produces a coherent history to scroll through instead of overlapping trips. Under
-`npm run dev` the Electron main process sets `TRIP_DEV=1` for the spawned service, so a
+`pnpm dev` the Electron main process sets `TRIP_DEV=1` for the spawned service, so a
 development build already has these endpoints available:
 
 ```bash

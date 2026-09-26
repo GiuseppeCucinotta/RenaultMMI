@@ -1,6 +1,6 @@
 # RenaultMMI — Agent Guide
 
-An npm workspace with three areas: a **C CAN decoder** (`can-decoder/`), the **Node.js service backends** (`services/`), and an **Electron + React infotainment UI** (`frontend/`).
+A pnpm workspace with three areas: a **C CAN decoder** (`can-decoder/`), the **Node.js service backends** (`services/`), and an **Electron + React infotainment UI** (`frontend/`).
 Target hardware: Raspberry Pi 5 driving a Waveshare 8.8" **1920×480 portrait** display.
 
 > **How to use this file:** skim §1–§3 for orientation, then jump to the section for the code you touch.
@@ -12,19 +12,19 @@ Target hardware: Raspberry Pi 5 driving a Waveshare 8.8" **1920×480 portrait** 
 
 | Goal | Command |
 | --- | --- |
-| Install (both workspaces) | `npm install` (repo root) |
+| Install (both workspaces) | `pnpm install` (repo root) |
 | Build CAN decoder | `cd can-decoder && make` |
 | Run CAN decoder | `cd can-decoder && ./can-decoder` (needs `vcan0`, see §4) |
-| Build service bundles | `npm run build --workspace services` → `services/dist/<name>/index.js` |
-| Dev app (services watch + renderer + Electron) | `npm run dev` (repo root) |
-| Typecheck + bundle + package | `npm run build --workspace frontend` |
-| Lint | `npm run lint` |
-| Run all tests | `npm test` (native `node:test`, ~1.5s) |
-| Run one workspace's tests | `npm test --workspace services` / `npm test --workspace frontend` |
-| Run a TS script | `npm run tsx --workspace frontend -- <file>` (or `--workspace services`) |
-| Debug a service standalone | `npm run bluetooth:debug --workspace services` / `cd:debug` (jukebox has no script) |
+| Build service bundles | `pnpm --filter @renault-mmi/services build` → `services/dist/<name>/index.js` |
+| Dev app (services watch + renderer + Electron) | `pnpm dev` (repo root) |
+| Typecheck + bundle + package | `pnpm --filter modus-infotainment build` |
+| Lint | `pnpm lint` |
+| Run all tests | `pnpm test` (native `node:test`, ~1.5s) |
+| Run one workspace's tests | `pnpm --filter @renault-mmi/services test` / `pnpm --filter modus-infotainment test` |
+| Run a TS script | `pnpm --filter modus-infotainment exec tsx <file>` (or `--filter @renault-mmi/services`) |
+| Debug a service standalone | `pnpm --filter @renault-mmi/services bluetooth:debug` / `cd:debug` (jukebox has no script) |
 
-**Definition of done.** For `frontend/` changes: `npm test --workspace frontend`, `npm run lint` *and* `npm run typecheck --workspace frontend` all pass. For `services/` changes: `npm test --workspace services`, `npm run typecheck --workspace services` and `npm run build --workspace services` all pass. `tsc` runs with `strict` + `noUnusedLocals` + `noUnusedParameters`; lint is `--max-warnings 0`.
+**Definition of done.** For `frontend/` changes: `pnpm --filter modus-infotainment test`, `pnpm lint` *and* `pnpm --filter modus-infotainment typecheck` all pass. For `services/` changes: `pnpm --filter @renault-mmi/services test`, `pnpm --filter @renault-mmi/services typecheck` and `pnpm --filter @renault-mmi/services build` all pass. `tsc` runs with `strict` + `noUnusedLocals` + `noUnusedParameters`; lint is `--max-warnings 0`.
 
 **Tests:** service suites live in `services/test/*.test.ts`, renderer/electron suites in `frontend/test/*.test.ts`, both on the native `node:test` runner (see §5.7). The CAN decoder has no tests at all.
 
@@ -97,7 +97,8 @@ frontend/
   tsconfig.json             strict, paths, include list
 ```
 
-**Workspaces:** the root `package.json` declares the `services` and `frontend` workspaces; run `npm install` once at the repo root. `npm run dev` builds the services, then watches them alongside the frontend.
+**Workspaces:** `pnpm-workspace.yaml` is the single source of truth for the layout — it lists `services` and `frontend` **and** carries every pnpm setting (`nodeLinker`, `strictDepBuilds`, `allowBuilds`), because pnpm reads config from there and only auth/registry settings from `.npmrc`. The root `package.json` keeps a mirrored `workspaces` field purely so tooling that still reads it (electron-builder) can see the monorepo. Run `pnpm install` once at the repo root. `pnpm dev` builds the services, then watches them alongside the frontend. Package names matter for `--filter`: `@renault-mmi/services` and `modus-infotainment`.
+**Dependency build scripts** are never approved implicitly. `allowBuilds` in `pnpm-workspace.yaml` whitelists `electron` (downloads the binary — without it `require("electron")` points nowhere) and `esbuild` (native binary), and explicitly denies `usocket` (dbus-next optional, native unix sockets) and `electron-winstaller` (Windows-only packager). `pnpm approve-builds` maintains that map; a new package with a postinstall shows up in the install output as an ignored build until someone rules on it.
 **Import alias:** `@/* → src/*`. Declared in **both** `frontend/tsconfig.json` and `frontend/vite.config.ts` — keep them in sync.
 **tsconfig includes:** `frontend/` = `src`, `electron`, `test`; `services/` = `shared`, the five `*-service/`, `test`. The renderer and `electron/preload.ts` type-import `services/shared/*` by relative path.
 **Gitignored:** `node_modules/`, `build/`, `dist/`, `dist-electron/`, `release/`, `compile_commands.json`, `.cache/`, `.npm-cache/`.
@@ -185,7 +186,7 @@ React 18 + Electron 40 + Vite 7 + Tailwind v4 + shadcn/ui + framer-motion. TypeS
 
 ### 5.2 vite.config.ts — the entry trap
 
-The frontend builds only two electron entries: `main` (→ `dist-electron/main.js`) and `preload` (→ `dist-electron/preload.mjs`, CJS). The five service bundles are built by the **services workspace** (`npm run build --workspace services` → `services/dist/<name>/index.js`, ESM).
+The frontend builds only two electron entries: `main` (→ `dist-electron/main.js`) and `preload` (→ `dist-electron/preload.mjs`, CJS). The five service bundles are built by the **services workspace** (`pnpm --filter @renault-mmi/services build` → `services/dist/<name>/index.js`, ESM).
 
 - `vite-plugin-electron` launches Electron from **whichever entry's `onstart` runs LAST**. Both entries route through the guarded `startOrReload` helper.
 - **Never make an entry's `onstart` a no-op** — the app may then never open.
@@ -200,7 +201,7 @@ The frontend builds only two electron entries: `main` (→ `dist-electron/main.j
 | `dist-electron/main.js` | the app relaunches (`app.relaunch()` + `app.quit()`), which stops the services through `will-quit` |
 | `preload.mjs` / anything else | ignored — the plugin's renderer reload already covers it |
 
-Bursts are debounced (300 ms). The root `npm run dev` starts the services in watch mode alongside the frontend. The watcher is pure and its behaviour is unit-tested (`frontend/test/dev-watch.test.ts`).
+Bursts are debounced (300 ms). The root `pnpm dev` starts the services in watch mode alongside the frontend. The watcher is pure and its behaviour is unit-tested (`frontend/test/dev-watch.test.ts`).
 
 ### 5.3 The five local services
 
@@ -313,7 +314,7 @@ placeholder and controls that are no-ops.
 - **Hooks** (`src/hooks/`): `useJukebox` / `useBluetooth` / `useCd` / `useSettings` / `useTripComputer` / `useTripHistory` (service-or-mock state), `useNowPlaying` (home hub), `useMediaSourceAdapters`, `useEntertainmentVolume`, `useRotaryNavigation`, `useCoverFlowNavigation`, `useSettingsNavigation`.
 - **Bluetooth state is device-centric.** `state.devices` is the phone list and `state.media` is the *active* phone's media — the media view reads `state.media`, not a flat top-level player. See `docs/bluetooth.md`.
 - **Transport layer** (`src/services/{jukebox,bluetooth,cd,settings,trip,health}.ts`): thin `fetch` + `EventSource` wrappers; endpoint resolution falls back to the hard-coded default URL when the preload bridge is absent (`VITE_BLUETOOTH_BASE_URL` overrides it for browser dev).
-- **Mock fallback:** each data hook probes `/api/health`; when the service is unreachable it switches to `src/data/*.mock.ts` (`mode: "service" | "mock" | "loading"`). Bluetooth/CD/settings/trip re-probe every 5 s; jukebox decides once on mount. This is what keeps a plain browser (`npm run dev`, no Electron) usable.
+- **Mock fallback:** each data hook probes `/api/health`; when the service is unreachable it switches to `src/data/*.mock.ts` (`mode: "service" | "mock" | "loading"`). Bluetooth/CD/settings/trip re-probe every 5 s; jukebox decides once on mount. This is what keeps a plain browser (`pnpm dev`, no Electron) usable.
 
 ### 5.4.1 Settings app (the adaptive-layout deep module)
 
@@ -364,14 +365,14 @@ Two rules make "add a setting" a backend-only change; break either and the modul
 - **Source switching** (`entertainment:set-source` in `main.ts`) delegates to `EntertainmentVolumeController`, which serializes source transitions and volume requests. It suspends the outgoing service and resumes the incoming service via `POST /api/settings`, preserving RAM snapshots and keeping service processes (including Bluetooth/BlueZ) alive. Explicit playback `stop` remains destructive.
 - **A switch always commits.** Suspending the outgoing source is best effort (one attempt, errors logged); waking the incoming one is retried (4 × 250 ms) because a freshly spawned service may still be binding its port. A failure never rolls the source back: main and the renderer must agree on the active source, and a sleeping service is woken by its next mutating request. Never reintroduce a `playback: stop` on source change — that is what wiped the jukebox state (blank player) before.
 - **Rotary/keyboard input:** `useRotaryNavigation` (wheel + arrows + Enter/Space + middle-click) is attached per view. In `MediaView` it is **disabled while the jukebox source is selected** because the CoverFlow owns wheel/keys.
-- **i18n:** `src/i18n/locales/en.ts` exports the `Messages` type; `it.ts` is typed against it, and `TranslationKey` is derived. Adding a key to `en.ts` without `it.ts` is a **type error** (`npm run build` catches it). Use `t("...")` from `useI18n()`.
+- **i18n:** `src/i18n/locales/en.ts` exports the `Messages` type; `it.ts` is typed against it, and `TranslationKey` is derived. Adding a key to `en.ts` without `it.ts` is a **type error** (`pnpm build` catches it). Use `t("...")` from `useI18n()`.
 
-### 5.7 Tests (`npm test`)
+### 5.7 Tests (`pnpm test`)
 
 Native `node:test` — no jest/vitest, no new dependency. The script is
 `node --import tsx --test test/*.test.ts` per workspace (tsx is already a devDependency; it resolves the
 `.js` ESM specifiers used across the services to their `.ts` sources). Service suites live in
-`services/test/`, renderer/electron suites in `frontend/test/`; the root `npm test` runs both.
+`services/test/`, renderer/electron suites in `frontend/test/`; the root `pnpm test` runs both.
 
 | File | Covers |
 | --- | --- |
@@ -440,7 +441,7 @@ Services take injected collaborators, so no hardware is needed: `createMpv`, `dr
 - **Unused code fails the build.** `noUnusedLocals`/`noUnusedParameters` + `--max-warnings 0`. Keep imports and params clean.
 - **Don't break the electron entry `onstart`** (§5.2) — symptom is "dev server runs but no window opens".
 - **Jukebox and CD need `mpv` on PATH**; audio CDs additionally need libcdio-paranoia. Bluetooth cover art needs BlueZ ≥ 5.79 with `bluetoothd --experimental` (adds MediaPlayer1 `ObexPort`) **and** a running `obexd`; otherwise the service stays idle and the UI shows placeholder art. Many Android phones need AVRCP 1.6 enabled in Developer Options; iOS 13+ works out of the box.
-- **`electron-builder.json5` is a placeholder** (`YourAppID` / `YourAppName`) and `npm run build` invokes electron-builder — update it before packaging for real.
+- **`electron-builder.json5` is a placeholder** (`YourAppID` / `YourAppName`) and `pnpm build` invokes electron-builder — update it before packaging for real.
 - **No `tailwind.config.js`** — Tailwind v4 is configured CSS-first; theme tokens live in `src/styles/*.css` and `src/index.css`. `components.json` marks shadcn "new-york", icons lucide, alias `@/components/ui`.
 - **Design system:** see `DESIGN.md` (repo root — *not* `frontend/`): Chakra Petch typeface (loaded via Google Fonts in `index.html`), amber-950 background / amber-500 accent (`warm-*` tokens are used throughout components), no horizontal overflow, rotary + keyboard + touch input. `src/references/*.png` are design reference screenshots.
 - **Never track SSE clients with `req.on("close")`.** In modern Node that fires as soon as the *request*
@@ -449,7 +450,7 @@ Services take injected collaborators, so no hardware is needed: `createMpv`, `dr
 - **`services/shared/service-http.ts` is load-bearing for all five services.** Route handlers `throw` instead of
   writing responses; changing `dispatch` changes every endpoint contract at once. `services/test/base-media-service.test.ts`
   is the safety net. Its `CORS_HEADERS` allow-list must keep including `PATCH`: it is not a CORS-simple
-  method, so in `npm run dev` (renderer on Vite `:5173`, service on `:4xxx`) every settings write is
+  method, so in `pnpm dev` (renderer on Vite `:5173`, service on `:4xxx`) every settings write is
   preflighted, and a missing entry fails there while direct-`fetch` tests still pass.
 - **The Settings renderer must not learn any settings names.** No category id, field id, label or control
   kind may appear in `src/components/**`; the schema drives everything through `planCategories`, which is
@@ -460,10 +461,10 @@ Services take injected collaborators, so no hardware is needed: `createMpv`, `dr
   without mpv, udev or a CD drive. Add new hardware touchpoints the same way rather than importing a
   spawn at the call site. The bluetooth side does this with ports (`services/bluetooth-service/ports.ts`), an
   injected `bluez`/`agent`, and a bus factory for `ArtworkService` (`() => null` in tests) — a real
-  session bus there would keep the event loop alive and hang `npm test`.
+  session bus there would keep the event loop alive and hang `pnpm test`.
 - **Docs drift:** `docs/music.md` still claims Bluetooth and CD are unimplemented — both now have real services. Verify against code, not that doc.
-- **Build outputs are separate.** `dist-electron/` holds the Electron main/preload bundles; `services/dist/` holds the service bundles (packaged to `resources/services`). A running dev app after a service change needs the service bundle rebuilt — the root `npm run dev` watch handles this automatically; running only `npm run dev --workspace frontend` does not.
-- **`electron` is resolved explicitly in `frontend/vite.config.ts`.** npm workspaces hoist `vite-plugin-electron` to the repo root while `electron` stays in `frontend/node_modules`, so the plugin's own `startup()` fails with `ERR_MODULE_NOT_FOUND`. `startOrReload` resolves the package with `createRequire(<frontend>/package.json)` and hands the absolute entry to `startup()`; keep it that way instead of calling the plugin's bare `reload()` on first launch.
+- **Build outputs are separate.** `dist-electron/` holds the Electron main/preload bundles; `services/dist/` holds the service bundles (packaged to `resources/services`). A running dev app after a service change needs the service bundle rebuilt — the root `pnpm dev` watch handles this automatically; running only `pnpm --filter modus-infotainment dev` does not.
+- **`electron` is resolved explicitly in `frontend/vite.config.ts`.** `vite-plugin-electron` does not declare `electron` as a dependency or a peer — it resolves the binary from its own location with a bare require, which no package manager can wire up, and pnpm's isolated `node_modules` makes it impossible by construction (`ERR_MODULE_NOT_FOUND`). `startOrReload` resolves the package with `createRequire(<frontend>/package.json)` and hands the absolute entry to `startup()`; keep it that way instead of calling the plugin's bare `reload()` on first launch.
 - **`x11` is aliased in the services build.** `dbus-next` does an unconditional `require('x11')` for the *session* bus path; the package is not installed and a bundler hoists it to a top-level ESM import, so the bluetooth service dies at load with `Cannot find package 'x11'`. `services/scripts/build.mjs` aliases it to `services/scripts/x11-stub.mjs` (default `null`), which restores dbus-next's intended fallback. Removing the alias re-breaks bluetooth startup.
 - **A service is not wired by `frontend/vite.config.ts`.** Adding/renaming one means editing `services/scripts/build.mjs`, `frontend/electron/main.ts` (`SERVICES_DIST` child paths + dev-watch target), `preload.ts` and `src/services/*`.
 - **The trip service has no telemetry adapter, on purpose.** `VehiclePayloadState` carries **no odometer, no fuel level and no flow rate** — only speed, RPM, gear, brake, climate, light, door and seatbelt flags. The trip domain is therefore written against an assumed odometer behind `TelemetrySource`, and a **dev-only** simulator is the only implementation. Do not "fix" this by reading the UDP frames: there is nothing in them to read. The same applies to GPS — `LocationSource` has no implementation, while the trajectory pipeline that consumes it is complete and tested.

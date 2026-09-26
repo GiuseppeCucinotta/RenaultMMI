@@ -5,7 +5,7 @@ and a Waveshare 8.8" 1920x480 touch display. It reads the vehicle CAN bus,
 decodes the relevant signals and presents them through an Electron-based
 interface, together with local media playback.
 
-The repo is an npm workspace with three areas:
+The repo is a pnpm workspace with three areas:
 
 - **`can-decoder/`** — a C application that listens on the CAN bus and streams
   the decoded vehicle state over UDP.
@@ -38,15 +38,15 @@ The detailed documentation is kept in the `docs/` folder:
 
 ## Getting started
 
-All commands are run from the repo root; npm workspaces install the `services`
+All commands are run from the repo root; pnpm workspaces install the `services`
 and `frontend` packages together.
 
 ```bash
-npm install          # install both workspaces
-npm run dev          # service bundles in watch mode + Vite dev server + Electron
-npm run test         # services and frontend test suites
-npm run lint         # ESLint strict (frontend)
-npm run build        # build the services, then typecheck + bundle the frontend
+pnpm install   # install both workspaces
+pnpm dev       # service bundles in watch mode + Vite dev server + Electron
+pnpm test      # services and frontend test suites
+pnpm lint      # ESLint strict (frontend)
+pnpm build     # build the services, then typecheck + bundle the frontend
 
 cd can-decoder && make   # build the C CAN decoder → can-decoder/can-decoder
 ```

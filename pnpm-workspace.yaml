@@ -1,0 +1,37 @@
+# Workspace root for pnpm. This file is the single source of truth for the
+# project layout *and* for pnpm's settings (pnpm reads config from here, not
+# from .npmrc — only auth/registry settings still come from .npmrc).
+#
+# `packages` mirrors the `workspaces` field in the root package.json, which is
+# kept only so tooling that still reads it (electron-builder among others) can
+# still see the monorepo shape.
+packages:
+  - services
+  - frontend
+
+# pnpm does not hoist: node_modules is a strict, symlinked tree. The
+# `electron` resolution workaround in frontend/vite.config.ts stays valid —
+# frontend/node_modules/electron is a symlink createRequire follows.
+nodeLinker: isolated
+
+# Dependency build scripts are never approved implicitly: everything that needs
+# one is listed in `allowBuilds` below, and `pnpm approve-builds` maintains that
+# map. `strictDepBuilds: false` means a package pnpm has never seen before
+# degrades to a warning instead of failing the whole install with
+# ERR_PNPM_IGNORED_BUILDS.
+strictDepBuilds: false
+
+allowBuilds:
+  # Downloads the platform Electron binary on postinstall. Without it
+  # `require("electron")` resolves to a path that does not exist.
+  electron: true
+  # Installs the platform esbuild/rollup native binary.
+  esbuild: true
+  # Optional dep of dbus-next: native unix sockets with FD passing. Only used
+  # for `unix:abstract=` bus addresses and as the preferred path for
+  # `unix:path=`; dbus-next wraps the latter in a try/catch and falls back to
+  # net.createConnection, which is what a stock systemd D-Bus address needs.
+  usocket: false
+  # Squirrel.Windows packager, pulled in by electron-builder. Dead weight on
+  # the Linux target this project builds for.
+  electron-winstaller: false

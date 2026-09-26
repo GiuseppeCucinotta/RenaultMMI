@@ -77,7 +77,7 @@ At the 1920×480 stage, following the reference:
 | `…/ConsumptionChart.tsx` | The SVG graph and its empty state |
 | `src/hooks/useTripComputer.ts` | Endpoint, health poll, mock fallback, refetch on a new trip |
 | `src/services/trip.ts` | Thin fetch wrappers |
-| `src/data/trip.mock.ts` | Browser-dev fallback so `npm run dev` renders without Electron |
+| `src/data/trip.mock.ts` | Browser-dev fallback so `pnpm dev` renders without Electron |
 | `src/lib/trip-view.ts` | The renderer's only logic: wording a delta, formatting a date |
 
 ## 8. Tests

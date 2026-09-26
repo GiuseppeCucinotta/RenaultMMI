@@ -138,7 +138,7 @@ test("returns 404 for unknown routes and 405 for the wrong method", async () => 
 
 test("the CORS preflight advertises PATCH", async () => {
   // PATCH is not a CORS-simple method, so the browser preflights it. In
-  // `npm run dev` the renderer (:5173) and a service (:4xxx) are different
+  // `pnpm dev` the renderer (:5173) and a service (:4xxx) are different
   // origins, so a missing allow-method makes every settings write fail there
   // while tests over direct fetch keep passing — hence this explicit guard.
   await withService(undefined, async (_service, base) => {

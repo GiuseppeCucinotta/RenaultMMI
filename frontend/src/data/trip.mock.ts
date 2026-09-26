@@ -1,7 +1,7 @@
 /**
  * Browser-dev fallback data for both trip apps.
  *
- * `npm run dev` in a plain browser has no Electron preload bridge and no service,
+ * `pnpm dev` in a plain browser has no Electron preload bridge and no service,
  * so these shapes keep the UI renderable — and they are deliberately *plausible*
  * rather than zeroed, because a screen full of `--` cannot show whether a card,
  * an arrow or a chart is actually wired up.

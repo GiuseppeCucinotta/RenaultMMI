@@ -26,7 +26,7 @@ stable interface. Concretely, three deliverables:
 
 ### 1.1 Definition of done
 
-`cd frontend && npm test && npm run lint && npm run build` all pass. No new runtime dependency is added
+`cd frontend && pnpm test && pnpm lint && pnpm build` all pass. No new runtime dependency is added
 (no jsdom, no testing-library, no state library). `AGENTS.md` §5.7 rules apply unchanged.
 
 ---
@@ -436,7 +436,7 @@ Rules the function must satisfy (each gets a test):
 - Wrap the tree in `SettingsProvider` in `src/main.tsx`, inside the existing provider stack and **after**
   `I18nProvider` (labels). The stack becomes
   `I18nProvider > BluetoothProvider > JukeboxProvider > CdProvider > SettingsProvider > App`.
-- The view must mount without the service or an Electron preload present (plain `npm run dev` in a
+- The view must mount without the service or an Electron preload present (plain `pnpm dev` in a
   browser) by falling back to `src/data/settings.mock.ts` — same contract as the other three sources.
 - Leaving the view must not lose unsaved changes: writes are per-interaction (`PATCH` on change,
   optimistic + rollback on failure), so there is no dirty state to lose.
@@ -517,7 +517,7 @@ Pure-function tests only, covering every rule in §7.3 — including the adaptat
 8. `SettingsView` + rail + panel + artwork slot + field components; new `ui/switch.tsx` / `ui/select.tsx`.
 9. i18n keys in `en.ts` **and** `it.ts`.
 10. Wire the home tile and `App.tsx` view switch (§7.5).
-11. `npm test && npm run lint && npm run build`.
+11. `pnpm test && pnpm lint && pnpm build`.
 12. Update `AGENTS.md` in the same change: add the service row to §5.3, the endpoints to the service
     table, `SETTINGS_PORT`/`SETTINGS_STORE_PATH` to §6, the new files to §2, and the view to §5.4.
 

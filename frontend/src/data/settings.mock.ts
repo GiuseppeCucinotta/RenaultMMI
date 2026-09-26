@@ -1,6 +1,6 @@
 /**
  * Browser-dev fallback: mirrors the schema entries the service ships, so
- * `npm run dev` in a plain browser (no Electron, no service) still renders the
+ * `pnpm dev` in a plain browser (no Electron, no service) still renders the
  * view. Structure only — identical shape to `GET /api/state`.
  */
 
