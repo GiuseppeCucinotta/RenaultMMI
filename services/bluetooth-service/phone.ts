@@ -1,9 +1,11 @@
 import { EventEmitter } from "node:events";
+import os from "node:os";
+import path from "node:path";
 import type { Logger } from "../shared/logger.js";
 import { HttpError } from "../shared/service-http.js";
 import { ArtworkService } from "./artwork.js";
 import { BlueZClient, type BluezPlayer } from "./bluez.js";
-import { CallManager } from "./calls.js";
+import { CallManager, NOOP_CALL_AUDIO } from "./calls.js";
 import type { BluetoothConfig } from "./config.js";
 import { logger as defaultLogger } from "./logger.js";
 import { MediaController } from "./media.js";
@@ -86,7 +88,12 @@ export class PhoneManager extends EventEmitter {
       options.artwork ?? makeArtwork(this.bluez, options.config.artworkDir);
     this.media = new MediaController(this.bluez, this.artwork);
     this.pairing = new PairingManager({ bluez: this.bluez, agent: this.agent });
-    this.calls = options.calls ?? new CallManager();
+    this.calls = options.calls ??
+      new CallManager({
+        telephony: null,
+        audio: NOOP_CALL_AUDIO,
+        settingsPath: path.join(os.tmpdir(), "renault-mmi-call-settings.json"),
+      });
 
     this.bluez.on("changed", () => this.onBluezChanged());
     this.bluez.on("device-connected", () => void this.onPrimaryConnected());
@@ -103,6 +110,7 @@ export class PhoneManager extends EventEmitter {
   async start(): Promise<void> {
     await this.bluez.connect();
     await this.artwork.start();
+    await this.calls.start();
     await this.registerAgent();
     await this.bluez.setPairable(true);
     // A connectable, pairable controller is the whole point of the car: the
@@ -119,6 +127,7 @@ export class PhoneManager extends EventEmitter {
     await this.agent.unregister();
     await this.bluez.stopDiscovery();
     await this.bluez.disconnect();
+    await this.calls.stop();
     await this.artwork.stop();
   }
 

@@ -38,3 +38,16 @@ test("pickActiveCallId prefers the active call over incoming/held", () => {
   assert.equal(pickActiveCallId([c("1", "incoming")]), "1");
   assert.equal(pickActiveCallId([]), null);
 });
+test("an incoming call while another call exists offers hold/release/reject", () => {
+  const all = [c("1", "active"), c("2", "incoming")];
+  assert.deepEqual(allowedActions(all[1]!, all, caps), ["hold-and-answer", "release-and-answer", "reject"]);
+});
+test("a lone held call offers hangup and swap", () => {
+  assert.deepEqual(allowedActions(c("1", "held"), [c("1", "held")], caps), ["hangup", "swap"]);
+});
+test("pickActiveCallId prefers a non-multiparty active call, then falls back", () => {
+  assert.equal(pickActiveCallId([c("1", "active", true), c("2", "active")]), "2");
+  assert.equal(pickActiveCallId([c("1", "active", true), c("2", "held")]), "1");
+  assert.equal(pickActiveCallId([c("1", "incoming"), c("2", "dialing")]), "2");
+  assert.equal(pickActiveCallId([c("1", "incoming"), c("2", "alerting")]), "2");
+});
