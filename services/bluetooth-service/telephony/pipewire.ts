@@ -20,6 +20,7 @@ const TRANSPORT_IFACE = "org.pipewire.Telephony.AudioGatewayTransport1";
 const CALL_IFACE = "org.pipewire.Telephony.Call1";
 const OBJECT_MANAGER_IFACE = "org.freedesktop.DBus.ObjectManager";
 const PROPERTIES_IFACE = "org.freedesktop.DBus.Properties";
+const DBUS_NAME = "org.freedesktop.DBus";
 
 /** A dead session-bus socket never answers; nothing may wait on it forever. */
 const CALL_TIMEOUT_MS = 5000;
@@ -36,6 +37,11 @@ export interface TelephonyBus {
   onInterfacesAdded(fn: (path: string, ifaces: Record<string, Record<string, unknown>>) => void): void;
   onInterfacesRemoved(fn: (path: string, ifaces: string[]) => void): void;
   onPropertiesChanged(fn: (path: string, iface: string, changed: Record<string, unknown>) => void): void;
+  /**
+   * `NameOwnerChanged` for `org.pipewire.Telephony`: the new unique owner, or
+   * `null` when the name lost its owner (PipeWire exited or crashed).
+   */
+  onServiceOwnerChanged(fn: (owner: string | null) => void): void;
   call(path: string, iface: string, method: string, ...args: unknown[]): Promise<void>;
   setByte(path: string, iface: string, prop: string, value: number): Promise<void>;
   close(): void;
@@ -79,6 +85,8 @@ export class PipewireTelephony extends EventEmitter implements TelephonyPort {
   /** Last HFP speaker level requested, re-sent when the tracked gateway switches phones. */
   private speakerLevel: number | null = null;
   private started = false;
+  /** Bumped on every (re)load, so a stale GetManagedObjects reply is dropped. */
+  private loadGeneration = 0;
   private warnedNoBus = false;
   private warnedNoService = false;
 
@@ -121,7 +129,14 @@ export class PipewireTelephony extends EventEmitter implements TelephonyPort {
       const object = this.objects.get(path);
       if (!object) return;
       for (const iface of ifaces) delete object[iface];
-      if (Object.keys(object).length === 0) this.objects.delete(path);
+      if (Object.keys(object).length === 0) {
+        this.objects.delete(path);
+        // A path that goes away takes its subtree with it: a gateway's calls
+        // must never outlive it (and resurface when the path is reused).
+        for (const child of [...this.objects.keys()]) {
+          if (isChildOf(child, path)) this.objects.delete(child);
+        }
+      }
       this.update(path);
     });
     bus.onPropertiesChanged((path, iface, changed) => {
@@ -131,15 +146,38 @@ export class PipewireTelephony extends EventEmitter implements TelephonyPort {
       this.objects.set(path, object);
       this.update(path);
     });
+    // PipeWire restarting (or crashing) never sends InterfacesRemoved: the
+    // name owner changing is the only signal. Whatever the old instance
+    // exported is gone, so the mirror is dropped and, when a new owner is
+    // there, read back from scratch.
+    bus.onServiceOwnerChanged((owner) => {
+      if (this.bus !== bus) return;
+      this.loadGeneration += 1;
+      this.objects.clear();
+      this.update(null);
+      if (owner) {
+        this.log.log(`telephony: ${SERVICE} owner changed to ${owner}, re-reading the object tree`);
+        void this.load(bus);
+      } else {
+        this.log.warn(`telephony: ${SERVICE} went away, all calls dropped`);
+      }
+    });
 
+    await this.load(bus);
+  }
+
+  /** Merges `GetManagedObjects` into the mirror; a failure leaves the signals listening. */
+  private async load(bus: TelephonyBus): Promise<void> {
+    const generation = ++this.loadGeneration;
     try {
       const managed = await bus.getManagedObjects();
-      if (this.bus !== bus) return;
+      if (this.bus !== bus || generation !== this.loadGeneration) return;
       for (const [path, ifaces] of Object.entries(managed)) {
         this.objects.set(path, { ...(this.objects.get(path) ?? {}), ...ifaces });
       }
       this.log.log(`telephony: PipeWire exposes ${this.objects.size} object(s)`);
     } catch (error) {
+      if (this.bus !== bus || generation !== this.loadGeneration) return;
       // PipeWire not (yet) running: the signals still arrive once it is.
       if (!this.warnedNoService) this.log.warn(`telephony: ${SERVICE} unavailable: ${errorMessage(error)}`);
       this.warnedNoService = true;
@@ -363,6 +401,7 @@ class DbusTelephonyBus implements TelephonyBus {
   private added: ((path: string, ifaces: Ifaces) => void)[] = [];
   private removed: ((path: string, ifaces: string[]) => void)[] = [];
   private changed: ((path: string, iface: string, changed: Props) => void)[] = [];
+  private owners: ((owner: string | null) => void)[] = [];
   private readonly ready: Promise<void>;
 
   constructor(bus: MessageBus, log: Logger) {
@@ -373,6 +412,9 @@ class DbusTelephonyBus implements TelephonyBus {
       this.addMatch(`type='signal',sender='${SERVICE}',interface='${OBJECT_MANAGER_IFACE}',path='${ROOT}'`),
       this.addMatch(
         `type='signal',sender='${SERVICE}',interface='${PROPERTIES_IFACE}',member='PropertiesChanged',path_namespace='${ROOT}'`,
+      ),
+      this.addMatch(
+        `type='signal',sender='${DBUS_NAME}',interface='${DBUS_NAME}',member='NameOwnerChanged',arg0='${SERVICE}'`,
       ),
     ]).then(() => undefined);
     // A failed AddMatch surfaces through getManagedObjects, never as an unhandled rejection.
@@ -397,6 +439,10 @@ class DbusTelephonyBus implements TelephonyBus {
 
   onPropertiesChanged(fn: (path: string, iface: string, changed: Props) => void): void {
     this.changed.push(fn);
+  }
+
+  onServiceOwnerChanged(fn: (owner: string | null) => void): void {
+    this.owners.push(fn);
   }
 
   async call(path: string, iface: string, method: string, ...args: unknown[]): Promise<void> {
@@ -445,9 +491,9 @@ class DbusTelephonyBus implements TelephonyBus {
   private addMatch(rule: string): Promise<unknown> {
     return this.send(
       new dbus.Message({
-        destination: "org.freedesktop.DBus",
+        destination: DBUS_NAME,
         path: "/org/freedesktop/DBus",
-        interface: "org.freedesktop.DBus",
+        interface: DBUS_NAME,
         member: "AddMatch",
         signature: "s",
         body: [rule],
@@ -457,6 +503,12 @@ class DbusTelephonyBus implements TelephonyBus {
 
   private dispatch(message: dbus.Message): void {
     if (message.type !== dbus.MessageType.SIGNAL) return;
+    if (message.interface === DBUS_NAME && message.member === "NameOwnerChanged") {
+      const [name, , newOwner] = message.body as [string, string, string];
+      if (name !== SERVICE) return;
+      for (const fn of this.owners) fn(newOwner ? newOwner : null);
+      return;
+    }
     const path = message.path;
     if (!path || (path !== ROOT && !isChildOf(path, ROOT))) return;
     const body = message.body as unknown[];

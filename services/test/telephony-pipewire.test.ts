@@ -31,6 +31,7 @@ class FakeTelephonyBus implements TelephonyBus {
   private added: ((path: string, ifaces: Ifaces) => void)[] = [];
   private removed: ((path: string, ifaces: string[]) => void)[] = [];
   private changed: ((path: string, iface: string, changed: Props) => void)[] = [];
+  private owners: ((owner: string | null) => void)[] = [];
 
   async getManagedObjects(): Promise<Record<string, Ifaces>> {
     return structuredClone(this.objects);
@@ -43,6 +44,9 @@ class FakeTelephonyBus implements TelephonyBus {
   }
   onPropertiesChanged(fn: (path: string, iface: string, changed: Props) => void): void {
     this.changed.push(fn);
+  }
+  onServiceOwnerChanged(fn: (owner: string | null) => void): void {
+    this.owners.push(fn);
   }
   async call(path: string, iface: string, method: string, ...args: unknown[]): Promise<void> {
     this.calls.push({ path, iface, method, args });
@@ -68,6 +72,10 @@ class FakeTelephonyBus implements TelephonyBus {
   set(path: string, iface: string, changed: Props): void {
     Object.assign(this.objects[path][iface], changed);
     for (const fn of this.changed) fn(path, iface, { ...changed });
+  }
+  /** `NameOwnerChanged` for `org.pipewire.Telephony`: `null` = PipeWire went away. */
+  setOwner(owner: string | null): void {
+    for (const fn of this.owners) fn(owner);
   }
 }
 
@@ -192,6 +200,75 @@ test("Call1 objects map to calls and follow PropertiesChanged", async () => {
   bus.remove(AG);
   assert.equal(changes(), before + 1);
   assert.equal(telephony.isAvailable(), false);
+  await telephony.stop();
+});
+
+test("PipeWire going away clears the mirror: no ghost call, no gateway", async () => {
+  const { bus, telephony, changes } = harness();
+  bus.objects[AG] = gateway("AA:BB", 2, "active");
+  bus.objects[CALL] = { [CALL_IFACE]: { State: "incoming", LineIdentification: "+39333", Name: "", Multiparty: false } };
+  await telephony.start();
+  assert.equal(telephony.calls().length, 1);
+
+  const before = changes();
+  bus.objects = {}; // the process died: its objects are gone, no InterfacesRemoved is sent
+  bus.setOwner(null);
+  assert.equal(changes(), before + 1);
+  assert.equal(telephony.isAvailable(), false);
+  assert.deepEqual(telephony.calls(), []);
+  assert.equal(telephony.transportActive(), false);
+  await telephony.stop();
+});
+
+test("a restarted PipeWire is re-read and reused agN paths carry no stale calls", async () => {
+  const { bus, telephony } = harness();
+  bus.objects[AG] = gateway("AA:BB", 2, "active");
+  bus.objects[CALL] = { [CALL_IFACE]: { State: "active", LineIdentification: "+39333", Name: "", Multiparty: false } };
+  await telephony.start();
+  assert.equal(telephony.calls().length, 1);
+
+  // Crash, then the new instance exports the same gateway path, without calls.
+  bus.objects = {};
+  bus.setOwner(null);
+  bus.objects[AG] = gateway("AA:BB", 2, "idle");
+  bus.setOwner(":1.99");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(telephony.isAvailable(), true, "the new instance's objects are read back");
+  assert.deepEqual(telephony.calls(), []);
+  assert.equal(telephony.transportActive(), false);
+
+  // InterfacesAdded for the reused path merges into a clean entry.
+  bus.add(AG, gateway("AA:BB", 1, "idle"));
+  assert.deepEqual(telephony.calls(), []);
+  assert.equal(telephony.capabilities().codec, "cvsd");
+  await telephony.stop();
+});
+
+test("a new owner without a prior loss still drops the old instance's objects", async () => {
+  const { bus, telephony } = harness();
+  bus.objects[AG] = gateway("AA:BB");
+  bus.objects[CALL] = { [CALL_IFACE]: { State: "incoming", LineIdentification: "1", Name: "", Multiparty: false } };
+  await telephony.start();
+  bus.objects = { [AG]: gateway("AA:BB") };
+  bus.setOwner(":1.100");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(telephony.isAvailable(), true);
+  assert.deepEqual(telephony.calls(), []);
+  await telephony.stop();
+});
+
+test("removing a gateway drops every object below it", async () => {
+  const { bus, telephony } = harness();
+  bus.objects[AG] = gateway("AA:BB");
+  await telephony.start();
+  bus.add(CALL, { [CALL_IFACE]: { State: "incoming", LineIdentification: "+39333", Name: "", Multiparty: false } });
+  assert.equal(telephony.calls().length, 1);
+
+  bus.remove(AG); // only the gateway is announced: call1 is never removed on its own
+  assert.equal(telephony.isAvailable(), false);
+  bus.add(AG, gateway("AA:BB"));
+  assert.equal(telephony.isAvailable(), true);
+  assert.deepEqual(telephony.calls(), [], "the orphaned call went with its gateway");
   await telephony.stop();
 });
 

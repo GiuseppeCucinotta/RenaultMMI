@@ -221,6 +221,12 @@ PipeWire's native HFP backend carries the SCO audio and exposes call control as
   address) and follows it when the primary phone changes; a gateway for another
   phone is ignored.
 - `Call1` objects become `calls[]`; `PropertiesChanged` keeps them current.
+- A PipeWire restart or crash sends no `InterfacesRemoved`, so the adapter also
+  watches `NameOwnerChanged` for `org.pipewire.Telephony`: when the owner goes
+  the whole mirror is dropped (no ghost call keeps ringing, music is not held
+  paused, `isBusy` clears), and a new owner's tree is read back with
+  `GetManagedObjects`. A removed object path takes every object below it along,
+  so a gateway's calls never outlive it.
 - `calls.capabilities.hd` is true for the `msbc` / `lc3-swb` codecs.
 - A missing session bus or a PipeWire without the Telephony API leaves
   `calls.supported: false`; a telephony start failure is logged and never stops
