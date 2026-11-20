@@ -155,8 +155,11 @@ renderer. Errors are `{ "error": "..." }` with 400/404/409/501/502.
 
 `GET /api/health` and `/api/state` are not activity and never wake a suspended
 service; every mutating request auto-resumes first. Suspending only pauses the
-music (AVRCP) and stops the inquiry: BlueZ, the pairing agent, telephony and the
-phonebook stay live, so a call can always ring. The service never auto-suspends
+music (AVRCP) and stops the inquiry. The music the suspend paused is replayed only
+when the source is switched back (the `/api/settings` wake): a call, phonebook or
+call-volume request that wakes the service while jukebox or CD is the source leaves
+the phone paused (`onResume` receives the `ResumeReason`). While suspended, BlueZ,
+the pairing agent, telephony and the phonebook stay live, so a call can always ring. The service never auto-suspends
 while a call or a voice-assistant session exists (`isBusy`).
 
 ### Pairing

@@ -403,7 +403,7 @@ export abstract class BaseMediaService<TState> {
       if (this.phase !== "suspended") return false;
       this.phase = "running";
       try {
-        await this.onResume();
+        await this.onResume(reason);
       } catch (error) {
         this.logger.error(`resume failed (${reason}):`, errorMessage(error));
       }
@@ -440,8 +440,13 @@ export abstract class BaseMediaService<TState> {
     /* optional */
   }
 
-  /** Restore from the RAM snapshot captured by `onSuspend`. */
-  protected onResume(): void | Promise<void> {
+  /**
+   * Restore from the RAM snapshot captured by `onSuspend`. `reason` says what
+   * woke the service: `"settings"` is an explicit wake (the source was
+   * switched back), `"request"` is a mutating request reaching a sleeping
+   * service. Services that do not care may ignore it.
+   */
+  protected onResume(_reason: ResumeReason): void | Promise<void> {
     /* optional */
   }
 

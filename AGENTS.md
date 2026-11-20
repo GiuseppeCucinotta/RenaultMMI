@@ -308,7 +308,7 @@ writes an error body itself. Unknown route → 404, wrong method → 405, invali
 | | `onSuspend()` | `onResume()` |
 | --- | --- | --- |
 | Jukebox | snapshot `{albumId, trackIndex, positionSeconds, wasPlaying}`, kill mpv | relaunch mpv, reload album, `jump` + `seek`, and **stay paused** |
-| Bluetooth | stop the inquiry + AVRCP **pause** + stop the position tick; **BlueZ, the device list, the pairing agent, telephony and the phonebook stay live** — suspend never stops a call or an incoming ring | restart the tick, AVRCP play if it was playing |
+| Bluetooth | stop the inquiry + AVRCP **pause** + stop the position tick; **BlueZ, the device list, the pairing agent, telephony and the phonebook stay live** — suspend never stops a call or an incoming ring | restart the tick; AVRCP play if it was playing **only on an explicit wake** (`/api/settings`, i.e. the source switched back) — a call/phonebook request waking it never restarts the phone's music |
 | CD | snapshot `{discId, trackIndex, positionSeconds, wasPlaying}`, kill mpv | re-identify the physical disc: same id → reload + seek back; different or empty → reset and load what is there now |
 | Trip | stop ingestion (sources + dev simulator) only; the SQLite handle and the **open trip stay open** | restart ingestion; the same stage continues instead of a new trip starting |
 
@@ -318,6 +318,9 @@ writes an error body itself. Unknown route → 404, wrong method → 405, invali
   health every 5 s, so counting it would keep everything awake forever.
 - Any **mutating** request auto-resumes first: a "play" press on a sleeping source just works. A new SSE
   subscriber does *not* wake the service — it only cancels the idle timer while it stays attached.
+- `onResume(reason)` receives a `ResumeReason`: `"settings"` (explicit `/api/settings` wake), `"request"`
+  (a mutating request woke it) or `"manual"` (programmatic). Jukebox, CD and trip ignore it; bluetooth
+  uses it so a request-triggered wake does not replay AVRCP.
 - `POST /api/settings {suspended: true|false}` forces the transition (tests and manual control rely on it).
 - All timers are `unref()`ed; a suspended service holds a handful of numbers, no audio buffers.
 - **A Jukebox restore never auto-plays.** Coming back to the source puts the album, track and position back but holds playback; `wasPlaying` is recorded in the snapshot and deliberately *not* acted on (the listener presses play). mpv is launched with `--pause=yes` and is paused before the playlist loads, so no audio bleeds out. Do not "fix" this by resuming playback.

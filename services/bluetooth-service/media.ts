@@ -168,13 +168,17 @@ export class MediaController extends EventEmitter {
     this.emit("state", this.getState());
   }
 
-  /** Restarts interpolation and, if we paused it, resumes the phone. */
-  async resume(): Promise<void> {
+  /**
+   * Restarts interpolation and, if we paused it, resumes the phone — unless
+   * `replayPlayback` is false (a request woke the service while another source
+   * is active): then the pause stands and the replay is forgotten.
+   */
+  async resume(options: { replayPlayback?: boolean } = {}): Promise<void> {
     this.suspended = false;
     this.startTick();
 
     const player = this.activePlayer;
-    if (this.suspendedWhilePlaying && player) {
+    if (this.suspendedWhilePlaying && player && options.replayPlayback !== false) {
       try {
         await this.bluez.play(player.path);
       } catch (error) {

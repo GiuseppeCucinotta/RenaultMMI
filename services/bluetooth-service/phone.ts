@@ -232,8 +232,8 @@ export class PhoneManager extends EventEmitter {
     this.publish();
   }
 
-  async resume(): Promise<void> {
-    await this.media.resume();
+  async resume(options: { replayPlayback?: boolean } = {}): Promise<void> {
+    await this.media.resume(options);
     this.publish();
   }
 

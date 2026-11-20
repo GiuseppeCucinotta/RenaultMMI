@@ -12,7 +12,7 @@ import type { AgentPort, BluezPort } from "../bluetooth-service/ports.js";
 import { BluetoothService } from "../bluetooth-service/service.js";
 import { FakeTelephony } from "../bluetooth-service/telephony/fake.js";
 import type { BluetoothState } from "../bluetooth-service/types.js";
-import { device, FakeAgent, FakeBluez } from "./fake-bluez.js";
+import { device, FakeAgent, FakeBluez, player } from "./fake-bluez.js";
 import { apiGet, apiPost, sleep } from "./support.js";
 
 const PHONE = "/org/bluez/hci0/dev_60_06_E3_15_F2_B7";
@@ -177,4 +177,40 @@ test("a telephony start failure does not stop Bluetooth booting", async () => {
   assert.equal(manager.getState().available, true);
   assert.equal(bluez.pairable, true);
   await manager.stop();
+});
+
+/* ------------------- request-triggered resume (no music replay) ------------------- */
+
+async function suspendWhilePlaying(base: string, bluez: FakeBluez): Promise<string[]> {
+  const plays: string[] = [];
+  bluez.play = async (playerPath?: string) => {
+    plays.push(String(playerPath));
+  };
+  bluez.markConnected(PHONE, player(PHONE, { status: "playing" }));
+  const before = await apiGet<BluetoothState>(`${base}/api/state`);
+  assert.equal(before.body.media.status, "playing");
+  // The driver switched to jukebox/CD: Electron suspends the Bluetooth source.
+  const suspended = await apiPost<{ suspended: boolean }>(`${base}/api/settings`, { suspended: true });
+  assert.equal(suspended.body.suspended, true);
+  return plays;
+}
+
+test("a call request waking a suspended service does not restart the phone's music", async () => {
+  await withService(async ({ base, bluez }) => {
+    const plays = await suspendWhilePlaying(base, bluez);
+    const res = await apiPost(`${base}/api/calls`, { action: "dial", number: "+39123" });
+    assert.equal(res.status, 200);
+    const health = await apiGet<{ suspended: boolean }>(`${base}/api/health`);
+    assert.equal(health.body.suspended, false, "the request still wakes the service");
+    assert.deepEqual(plays, [], "no AVRCP play on a request-triggered resume");
+  });
+});
+
+test("switching the source back (settings resume) still replays the phone's music", async () => {
+  await withService(async ({ base, bluez }) => {
+    const plays = await suspendWhilePlaying(base, bluez);
+    const res = await apiPost<{ suspended: boolean }>(`${base}/api/settings`, { suspended: false });
+    assert.equal(res.body.suspended, false);
+    assert.equal(plays.length, 1);
+  });
 });

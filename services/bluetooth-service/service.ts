@@ -10,6 +10,7 @@ import {
   requireString,
   sendJson,
   sendNotFound,
+  type ResumeReason,
   type RouteContext,
   type RouteTable,
   type ServiceSettings,
@@ -107,8 +108,11 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
     await this.manager.suspend();
   }
 
-  protected async onResume(): Promise<void> {
-    await this.manager.resume();
+  protected async onResume(reason: ResumeReason): Promise<void> {
+    // Only an explicit wake (the driver switched back to Bluetooth) replays
+    // the music the suspend paused. A call or phonebook request reaching a
+    // sleeping service must not start the phone's music under another source.
+    await this.manager.resume({ replayPlayback: reason !== "request" });
   }
 
   protected isBusy(): boolean {

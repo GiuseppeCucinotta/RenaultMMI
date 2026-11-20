@@ -7,6 +7,7 @@ import {
   requireMethod,
   sendJson,
   type RouteContext,
+  type ResumeReason,
   type RouteTable,
   type ServiceSettings,
 } from "../shared/service-http.js";
@@ -36,6 +37,7 @@ class ProbeService extends BaseMediaService<ProbeState> {
   count = 0;
   suspendCalls = 0;
   resumeCalls = 0;
+  resumeReasons: ResumeReason[] = [];
   activityCalls = 0;
 
   constructor(settings?: Partial<ServiceSettings>) {
@@ -56,8 +58,9 @@ class ProbeService extends BaseMediaService<ProbeState> {
     this.suspendCalls += 1;
   }
 
-  protected onResume(): void {
+  protected onResume(reason: ResumeReason): void {
     this.resumeCalls += 1;
+    this.resumeReasons.push(reason);
   }
 
   protected onActivity(): void {
@@ -220,6 +223,18 @@ test("suspends and resumes, and a mutating request wakes the service", async () 
     const running = await apiPost<SettingsBody>(`${base}/api/settings`, { suspended: false });
     assert.equal(running.body.suspended, false);
     assert.equal(service.resumeCalls, 1);
+  });
+});
+
+test("onResume is told why the service woke up", async () => {
+  await withService(undefined, async (service, base) => {
+    await apiPost(`${base}/api/settings`, { suspended: true });
+    await apiPost(`${base}/api/bump`, {});
+    await apiPost(`${base}/api/settings`, { suspended: true });
+    await apiPost(`${base}/api/settings`, { suspended: false });
+    await service.suspend();
+    await service.resume();
+    assert.deepEqual(service.resumeReasons, ["request", "settings", "manual"]);
   });
 });
 
