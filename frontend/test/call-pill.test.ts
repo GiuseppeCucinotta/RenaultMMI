@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { IDLE_BLUETOOTH_STATE } from "../src/data/bluetooth.mock";
-import { CHIME_PATTERN, chimeCycle } from "../src/lib/phone/chime";
+import { CHIME_PATTERN, canScheduleRing, chimeCycle } from "../src/lib/phone/chime";
 import { callerInitials } from "../src/lib/phone/format";
 import { pillCalls } from "../src/lib/phone/pill";
 import type { BluetoothCall, BluetoothCalls } from "../src/types/bluetooth";
@@ -80,5 +80,12 @@ describe("chime", () => {
     assert.equal(tones.length, 2);
     assert.ok(tones[1]!.stop < CHIME_PATTERN.periodSeconds / 2);
     assert.ok(CHIME_PATTERN.gain > 0 && CHIME_PATTERN.gain <= 0.25, "modest gain");
+  });
+
+  it("schedules a ring only on a running context", () => {
+    // A suspended context has a frozen clock: queued cycles would all fire at once on resume.
+    assert.equal(canScheduleRing("running"), true);
+    assert.equal(canScheduleRing("suspended"), false);
+    assert.equal(canScheduleRing("closed"), false);
   });
 });

@@ -20,8 +20,10 @@ export function CallCoordinator() {
     if (mode === "loading") return;
     const api = window.entertainmentAudio;
     if (!api) return;
-    // Idempotent in main; a failed IPC is retried by the next change.
-    api.setInterrupted(inProgress).catch(() => undefined);
+    // Idempotent in main, so the next change re-sends the full truth.
+    api.setInterrupted(inProgress).catch((error: unknown) => {
+      console.error("[call] setInterrupted failed", error);
+    });
   }, [inProgress, mode]);
 
   useEffect(() => (ringing ? startChime() : undefined), [ringing]);
