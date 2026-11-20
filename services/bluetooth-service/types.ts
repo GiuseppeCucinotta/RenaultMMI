@@ -8,6 +8,8 @@
  * timers) stays an implementation detail behind {@link PhoneManager}.
  */
 
+import type { TelephonyCallState } from "./telephony/port.js";
+
 /* --------------------------------- adapter -------------------------------- */
 
 export interface BluetoothAdapter {
@@ -115,31 +117,60 @@ export interface BluetoothMedia {
 
 /* ---------------------------------- calls --------------------------------- */
 
-export type BluetoothCallState = "idle" | "incoming" | "dialing" | "active" | "held";
+export type CallAction =
+  | "answer"
+  | "reject"
+  | "hangup"
+  | "hold-and-answer"
+  | "release-and-answer"
+  | "swap"
+  | "merge"
+  | "dtmf";
+
+export type CallRequestAction = CallAction | "dial" | "mute" | "unmute" | "volume" | "hold" | "resume";
+
+export type BluetoothCallState = TelephonyCallState;
 
 export interface BluetoothCall {
   id: string;
-  /** Number as reported by the modem, may be absent. */
+  /** Number as reported by the phone, may be absent. */
   number: string | null;
-  /** Contact name when the phone/module resolves one. */
+  /** Contact name when the phone resolves one. */
   contactName: string | null;
   state: BluetoothCallState;
-  /** True for the audio-active call when several are up. */
-  active: boolean;
+  multiparty: boolean;
+  /** Epoch ms when the call became active, `null` before that. */
+  startedAt: number | null;
+  /** What the UI may offer for this call right now. */
+  actions: CallAction[];
 }
 
-/**
- * Reserved slice for hands-free telephony. `supported` stays false until an
- * HFP backend (oFono or equivalent) is wired in; the shape exists now so the
- * renderer, routes and state never need a breaking change to add calling.
- */
+/** Hands-free telephony slice. `supported` is false until an audio gateway is present. */
 export interface BluetoothCalls {
   supported: boolean;
+  capabilities: { dtmf: boolean; multiparty: boolean; voiceAssistant: boolean; hd: boolean };
+  muted: boolean;
+  inBandRing: boolean;
+  volume: number;
   /** Call currently owning the audio path, `null` when none. */
   activeCallId: string | null;
+  canDial: boolean;
   calls: BluetoothCall[];
-  /** Last dialed/received number, capped short history for the UI. */
-  recentNumbers: string[];
+  voiceAssistant: { active: boolean };
+}
+
+export interface CallActionRequest {
+  action: CallRequestAction;
+  /** Target call for call-specific actions; defaults to the active call. */
+  callId?: string;
+  /** Required by `dial`. */
+  number?: string;
+  /** Required by `dtmf`. */
+  digits?: string;
+  /** Absolute level for `volume`. */
+  volume?: number;
+  /** Relative step for `volume`. */
+  delta?: number;
 }
 
 /* --------------------------------- state ---------------------------------- */
@@ -230,9 +261,14 @@ export const IDLE_MEDIA: BluetoothMedia = {
 
 export const IDLE_CALLS: BluetoothCalls = {
   supported: false,
+  capabilities: { dtmf: false, multiparty: false, voiceAssistant: false, hd: false },
+  muted: false,
+  inBandRing: false,
+  volume: 20,
   activeCallId: null,
+  canDial: false,
   calls: [],
-  recentNumbers: [],
+  voiceAssistant: { active: false },
 };
 
 export const IDLE_BLUETOOTH_STATE: BluetoothState = {

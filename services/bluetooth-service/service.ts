@@ -17,25 +17,31 @@ import {
 import type { BluetoothConfig } from "./config.js";
 import { logger as defaultLogger } from "./logger.js";
 import { PhoneManager, type PhoneAction } from "./phone.js";
-import type { CallAction } from "./calls.js";
 import type {
   BluetoothMedia,
   BluetoothPairing,
   BluetoothPlaybackAction,
   BluetoothState,
+  CallRequestAction,
 } from "./types.js";
 
 const PLAYBACK_ACTIONS = ["play", "pause", "toggle", "next", "previous", "stop"] as const;
 const PHONE_ACTIONS: PhoneAction[] = ["connect", "disconnect", "forget", "trust", "untrust"];
 const SCAN_ACTIONS = ["start", "stop", "refresh"] as const;
 const PAIRING_ACTIONS = ["pair", "confirm", "reject", "cancel", "submit"] as const;
-const CALL_ACTIONS: CallAction[] = [
+const CALL_ACTIONS: CallRequestAction[] = [
   "answer",
-  "hangup",
   "reject",
+  "hangup",
+  "hold-and-answer",
+  "release-and-answer",
+  "swap",
+  "merge",
+  "dtmf",
   "dial",
   "mute",
   "unmute",
+  "volume",
   "hold",
   "resume",
 ];
@@ -194,12 +200,12 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
     requireMethod(ctx, "POST");
     const body = await ctx.body();
     const action = requireString(body.action, "action");
-    if (!CALL_ACTIONS.includes(action as CallAction)) {
+    if (!CALL_ACTIONS.includes(action as CallRequestAction)) {
       throw new HttpError(400, "Unknown call action");
     }
     const number = typeof body.number === "string" ? body.number : undefined;
     const callId = typeof body.callId === "string" ? body.callId : undefined;
-    await this.manager.callAction({ action: action as CallAction, number, callId });
+    await this.manager.callAction({ action: action as CallRequestAction, number, callId });
     sendJson(ctx.res, 200, this.getState());
   }
 

@@ -85,22 +85,50 @@ export interface BluetoothMedia {
   durationMs: number | null;
 }
 
-export type BluetoothCallState = "idle" | "incoming" | "dialing" | "active" | "held";
+export type CallAction =
+  | "answer"
+  | "reject"
+  | "hangup"
+  | "hold-and-answer"
+  | "release-and-answer"
+  | "swap"
+  | "merge"
+  | "dtmf";
+
+export type CallRequestAction = CallAction | "dial" | "mute" | "unmute" | "volume" | "hold" | "resume";
+
+export type BluetoothCallState = "incoming" | "waiting" | "dialing" | "alerting" | "active" | "held";
 
 export interface BluetoothCall {
   id: string;
   number: string | null;
   contactName: string | null;
   state: BluetoothCallState;
-  active: boolean;
+  multiparty: boolean;
+  startedAt: number | null;
+  actions: CallAction[];
 }
 
-/** Reserved for hands-free telephony; `supported` is false until HFP lands. */
+/** Hands-free telephony; `supported` is false until an audio gateway is present. */
 export interface BluetoothCalls {
   supported: boolean;
+  capabilities: { dtmf: boolean; multiparty: boolean; voiceAssistant: boolean; hd: boolean };
+  muted: boolean;
+  inBandRing: boolean;
+  volume: number;
   activeCallId: string | null;
+  canDial: boolean;
   calls: BluetoothCall[];
-  recentNumbers: string[];
+  voiceAssistant: { active: boolean };
+}
+
+export interface CallActionRequest {
+  action: CallRequestAction;
+  callId?: string;
+  number?: string;
+  digits?: string;
+  volume?: number;
+  delta?: number;
 }
 
 export interface BluetoothState {

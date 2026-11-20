@@ -1,29 +1,6 @@
 import { HttpError } from "../shared/service-http.js";
 import { logger } from "./logger.js";
-import { IDLE_CALLS, type BluetoothCall, type BluetoothCalls } from "./types.js";
-
-/**
- * The telephony actions the renderer is already allowed to send. They are
- * deliberately unimplemented: BlueZ alone cannot carry a call, so a backend
- * (oFono or equivalent) has to be wired in first.
- */
-export type CallAction =
-  | "answer"
-  | "hangup"
-  | "reject"
-  | "dial"
-  | "mute"
-  | "unmute"
-  | "hold"
-  | "resume";
-
-export interface CallActionRequest {
-  action: CallAction;
-  /** Required by `dial`, ignored otherwise. */
-  number?: string;
-  /** Target call for call-specific actions; defaults to the active call. */
-  callId?: string;
-}
+import { IDLE_CALLS, type BluetoothCall, type BluetoothCalls, type CallActionRequest } from "./types.js";
 
 /**
  * The seam where hands-free calling will land.
@@ -39,7 +16,6 @@ export interface CallBackend {
   getCalls(): BluetoothCall[];
   /** `null` when unknown. */
   getActiveCallId(): string | null;
-  getRecentNumbers(): string[];
   run(request: CallActionRequest): Promise<void>;
 }
 
@@ -58,10 +34,10 @@ export class CallManager {
     if (!this.isSupported()) return { ...IDLE_CALLS, calls: [] };
     const backend = this.backend as CallBackend;
     return {
+      ...IDLE_CALLS,
       supported: true,
       activeCallId: backend.getActiveCallId(),
       calls: backend.getCalls(),
-      recentNumbers: backend.getRecentNumbers(),
     };
   }
 

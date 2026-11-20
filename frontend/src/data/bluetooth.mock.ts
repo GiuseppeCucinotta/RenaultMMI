@@ -36,9 +36,14 @@ export const IDLE_BLUETOOTH_STATE: BluetoothState = {
   },
   calls: {
     supported: false,
+    capabilities: { dtmf: false, multiparty: false, voiceAssistant: false, hd: false },
+    muted: false,
+    inBandRing: false,
+    volume: 20,
     activeCallId: null,
+    canDial: false,
     calls: [],
-    recentNumbers: [],
+    voiceAssistant: { active: false },
   },
 };
 

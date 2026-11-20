@@ -3,7 +3,7 @@ import type { Logger } from "../shared/logger.js";
 import { HttpError } from "../shared/service-http.js";
 import { ArtworkService } from "./artwork.js";
 import { BlueZClient, type BluezPlayer } from "./bluez.js";
-import { CallManager, type CallActionRequest } from "./calls.js";
+import { CallManager } from "./calls.js";
 import type { BluetoothConfig } from "./config.js";
 import { logger as defaultLogger } from "./logger.js";
 import { MediaController } from "./media.js";
@@ -15,6 +15,7 @@ import {
   IDLE_BLUETOOTH_STATE,
   NO_ADAPTER,
   type BluetoothAdapter,
+  type CallActionRequest,
   type BluetoothDevice,
   type BluetoothMedia,
   type BluetoothPairing,
