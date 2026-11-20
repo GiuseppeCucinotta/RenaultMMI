@@ -6,6 +6,8 @@ import { ArtworkService } from "./artwork.js";
 import { BlueZClient, type BluezPlayer } from "./bluez.js";
 import { CallManager, NOOP_CALL_AUDIO } from "./calls.js";
 import { FakeTelephony } from "./telephony/fake.js";
+import { createSessionTelephonyBus, PipewireTelephony } from "./telephony/pipewire.js";
+import { PipewireCallAudio } from "./telephony/pw-audio.js";
 import type { CallAudioPort, TelephonyPort } from "./telephony/port.js";
 import type { BluetoothConfig } from "./config.js";
 import { logger as defaultLogger } from "./logger.js";
@@ -46,9 +48,9 @@ export interface PhoneManagerOptions {
   artworkFactory?: (bluez: BluezPort, cacheDir: string) => ArtworkService;
   calls?: CallManager;
   /**
-   * Telephony backend. `undefined` = default (the fake in dev mode, none
-   * otherwise); `null` = none. Ignored when `calls` is injected, except that
-   * it is what `getFakeTelephony()` inspects.
+   * Telephony backend. `undefined` = default (the fake in dev mode, PipeWire's
+   * `org.pipewire.Telephony` otherwise); `null` = none. Ignored when `calls` is
+   * injected, except that it is what `getFakeTelephony()` inspects.
    */
   telephony?: TelephonyPort | null;
   callAudio?: CallAudioPort;
@@ -80,6 +82,8 @@ export class PhoneManager extends EventEmitter {
   private connectionClock = 0;
   private connectedSequence = new Map<string, number>();
   private lastPrimary: string | null = null;
+  /** The primary-phone address the telephony adapter last tracked. */
+  private telephonyAddress: string | null = null;
   private startedTick = false;
 
   constructor(options: PhoneManagerOptions) {
@@ -97,6 +101,8 @@ export class PhoneManager extends EventEmitter {
       options.artwork ?? makeArtwork(this.bluez, options.config.artworkDir);
     this.media = new MediaController(this.bluez, this.artwork);
     this.pairing = new PairingManager({ bluez: this.bluez, agent: this.agent });
+    // Calls and the microphone always belong to the primary phone.
+    const address = (): string | null => this.bluez.getActiveDevice()?.address ?? null;
     this.telephony =
       options.telephony !== undefined
         ? options.telephony
@@ -104,12 +110,20 @@ export class PhoneManager extends EventEmitter {
           ? null
           : options.config.devTelephony
             ? new FakeTelephony()
-            : null;
+            : new PipewireTelephony({
+                busFactory: () => createSessionTelephonyBus(this.logger),
+                address,
+                logger: this.logger,
+              });
+    const defaultAudio =
+      this.telephony instanceof PipewireTelephony
+        ? new PipewireCallAudio({ address, logger: this.logger })
+        : NOOP_CALL_AUDIO;
     this.calls =
       options.calls ??
       new CallManager({
         telephony: this.telephony,
-        audio: options.callAudio ?? NOOP_CALL_AUDIO,
+        audio: options.callAudio ?? defaultAudio,
         settingsPath: path.join(options.config.phonebookDir, "call-settings.json"),
         logger: this.logger,
       });
@@ -308,6 +322,7 @@ export class PhoneManager extends EventEmitter {
 
   private onBluezChanged(): void {
     this.available = this.bluez.isAvailable();
+    this.syncTelephonyPhone();
     this.pairing.syncDeviceNames();
     if (!this.startedTick && this.bluez.isAvailable()) {
       this.startedTick = true;
@@ -321,8 +336,20 @@ export class PhoneManager extends EventEmitter {
     this.available = false;
     this.connectedSequence.clear();
     this.lastPrimary = null;
+    this.syncTelephonyPhone();
     this.media.setActivePhone(null, null, null);
     this.publish();
+  }
+
+  /**
+   * The PipeWire adapter tracks the gateway of the primary phone only, so it
+   * re-resolves that gateway whenever the primary phone changes.
+   */
+  private syncTelephonyPhone(): void {
+    const address = this.bluez.getActiveDevice()?.address ?? null;
+    if (address === this.telephonyAddress) return;
+    this.telephonyAddress = address;
+    if (this.telephony instanceof PipewireTelephony) this.telephony.refresh();
   }
 
   /**
@@ -351,6 +378,7 @@ export class PhoneManager extends EventEmitter {
       }
     }
 
+    this.syncTelephonyPhone();
     if (this.lastPrimary !== primary.path) {
       this.lastPrimary = primary.path;
       await this.media.restoreVolume();
