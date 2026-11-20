@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { IDLE_BLUETOOTH_STATE } from "../src/data/bluetooth.mock";
 import { MOCK_CONTACTS } from "../src/data/phone.mock";
+import { interruptionCommand } from "../src/lib/phone/interruption";
 import { createLatestGate } from "../src/lib/phone/latest-gate";
 import { formatCallDuration, formatRecentTime } from "../src/lib/phone/format";
 import { reduceMockCalls } from "../src/lib/phone/mock-calls";
@@ -184,5 +185,30 @@ describe("latest gate", () => {
     const id = gate.begin();
     gate.invalidate();
     assert.equal(gate.isCurrent(id), false);
+  });
+});
+
+describe("interruption command", () => {
+  it("sends nothing while loading", () => {
+    assert.equal(interruptionCommand("loading", false, null), null);
+    assert.equal(interruptionCommand("loading", true, null), null);
+  });
+
+  it("never acts on mock state, even an idle one after a call", () => {
+    assert.equal(interruptionCommand("mock", false, true), null);
+    assert.equal(interruptionCommand("mock", false, null), null);
+    assert.equal(interruptionCommand("mock", true, null), null);
+  });
+
+  it("sends each service transition once", () => {
+    assert.equal(interruptionCommand("service", false, null), false);
+    assert.equal(interruptionCommand("service", true, false), true);
+    assert.equal(interruptionCommand("service", true, true), null);
+    assert.equal(interruptionCommand("service", false, true), false);
+    assert.equal(interruptionCommand("service", false, false), null);
+  });
+
+  it("re-sends the truth on the first service frame after a reload mid-call", () => {
+    assert.equal(interruptionCommand("service", true, null), true);
   });
 });

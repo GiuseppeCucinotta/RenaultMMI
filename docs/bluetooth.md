@@ -81,9 +81,9 @@ is the phone list and `media` always belongs to the active phone.
 - `phonebook` is a summary (`status`: `idle | syncing | ready | error |
   unsupported`). The lists are fetched from `/api/contacts` and `/api/recents`
   whenever `revision` changes.
-- `reconnect.status` is `searching` (with the phone being tried in `target`)
-  while start-up auto-reconnect runs, so the connect screen can say "Looking
-  for <phone>…".
+- `reconnect.status` is `idle | searching | done`: `searching` (with the phone
+  being tried in `target`) while start-up auto-reconnect runs, so the connect
+  screen can say "Looking for <phone>…", and `done` once the round is over.
 
 ## One phone at a time
 
