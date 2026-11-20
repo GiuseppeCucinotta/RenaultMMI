@@ -100,7 +100,7 @@ Three columns on a 1920×480 amber-950 stage. The global `Navbar` and `Backgroun
   categories from §2 as **plain text lines** — no icons, no container, no pill. The selected line is the
   only amber item (`text-warm-500`, medium weight, soft glow); the rest are `text-warm-100/60` that
   brightens on hover. Selection is conveyed by color/weight alone, so it must stay legible in both
-  locales. Each line is a real `<button>` so rotary focus and `aria-current` work (§8).
+  locales. Each line is a real `<button>` so it is tappable and keyboard-reachable, and `aria-current` works (§8).
   Header and list are top-aligned, not vertically centered.
 - **Left sizing.** The header is `text-3xl` and the category lines are `text-2xl` (24px), which is what
   the reference uses — measured, its "Connettività" is 144px wide on the 1920px stage. The rail column is
@@ -419,7 +419,7 @@ Rules the function must satisfy (each gets a test):
   approach — pick one and keep it consistent). Visuals: amber-500 track when on, warm-50 knob, focus
   ring per §4.
 - `Select`: reuse `@radix-ui/react-select` if added; otherwise a horizontally scrollable segmented
-  control built from `button`s. Either way it must be reachable and operable by rotary-only input.
+  control built from `button`s. Either way it must be reachable and operable by a single tap.
 - `Slider`: reuse `src/components/ui/slider.tsx`; show the numeric value in the monospaced treatment.
 - `Stepper`: `-`/`+` buttons around the value; buttons disabled at `min`/`max`.
 - **Read-only** fields render their value with no interactive control and are excluded from focus order.
@@ -443,20 +443,23 @@ Rules the function must satisfy (each gets a test):
 
 ---
 
-## 8. Input model (rotary-first)
+## 8. Input model (touch-first)
 
-The car is driven by a rotary encoder + Enter. Per `AGENTS.md` §5.6, `useRotaryNavigation` is attached
-**per view**; do not extend the global one.
+> **Superseded.** This section was written for a rotary encoder. The car is driven by touching the
+> screen: there is no rotary, no wheel and no middle-click anywhere in the renderer. What is left is
+> `useSettingsNavigation`, which is keyboard-only. See `AGENTS.md` §5.6.
 
-- `SettingsView` attaches `useRotaryNavigation({ selector: "button, [role='switch'], [role='slider'], [data-settings-focusable]" })`.
-- Focus order is DOM order: rail items first, then controls. The wheel while the **rail** has focus must
-  move *between categories*; while a control has focus it moves between controls. Implement this as an
-  explicit mode in `SettingsView` (e.g. rail focused ↔ panel focused, switched by Left/Right), and
-  document the chosen mapping in a short comment. Do not silently change `useRotaryNavigation`'s
-  existing behaviour for other views.
-- Enter/Space activate the focused control; Left/Right adjust sliders and steppers; Escape returns focus
-  to the rail.
-- Keyboard and mouse/touch must reach every control too — rotary is the *primary*, not the only, input.
+The car is driven by touch. Per `AGENTS.md` §5.6, the view is tap-driven and `useSettingsNavigation` is
+the keyboard companion — no wheel, no rotary.
+
+- `SettingsView` attaches `useSettingsNavigation()`, whose focusable set is `[data-settings-focusable]`
+  (rail items and field rows).
+- Focus order is DOM order: rail items first, then controls. Arrows move focus; when a `slider` or
+  `stepper` row has focus the arrows adjust the value through the row's own
+  `[data-settings-step]` button instead.
+- Enter/Space activate the focused control; Escape returns focus to the rail.
+- Touch is the *primary* input: a tap activates a row or a control, and every control owns its own
+  gesture (`ui/slider` handles the pan).
 - Respect `prefers-reduced-motion` for any transition (the codebase already does this via
   `useReducedMotion`).
 

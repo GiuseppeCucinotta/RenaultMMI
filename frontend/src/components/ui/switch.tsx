@@ -6,10 +6,10 @@ import { cn } from "@/lib/utils"
  * Amber switch used by the Settings view.
  *
  * Built on a native `<button role="switch">` rather than a new Radix package:
- * the repo already has plenty of primitives, and a real button keeps rotary and
- * keyboard focus behaviour (Enter/Space) identical to every other control.
- * `aria-checked` is exposed on the DOM node so `useRotaryNavigation` can pick it
- * up through the `[role='switch']` selector.
+ * the repo already has plenty of primitives, and a real button keeps the touch
+ * and keyboard focus behaviour (tap, Enter/Space) identical to every other
+ * control. `aria-checked` is exposed on the DOM node so the surrounding row
+ * exposes the state the way a native switch does.
  */
 function Switch({
   className,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 
-/** Marks the elements the rotary input steps through (rail items, field rows). */
+/** Marks the elements the settings view steps through (rail items, field rows). */
 export const SETTINGS_FOCUSABLE_SELECTOR = "[data-settings-focusable]";
 
 export interface SettingsNavigationOptions {
@@ -23,21 +23,23 @@ function stepDelta(key: string): number | null {
 }
 
 /**
- * Rotary/keyboard navigation for the Settings view.
+ * Keyboard navigation for the Settings view.
  *
- * Why this is not `useRotaryNavigation`: that hook is the right tool for grids
- * of plain buttons, but it maps *every* arrow key to focus movement. A settings
- * form contains real value controls, so this hook keeps the shared hook's
- * wheel-driven step behaviour while giving arrow keys control semantics:
+ * The panel is touch-driven: a tap activates a row, and the field controls
+ * (`ui/slider`, `ui/switch`, `ui/segmented`) own every gesture themselves. This
+ * hook only keeps it usable from a keyboard, where a slider has to be stepped
+ * through the same buttons the tap target uses:
  *
  * - `slider` / `stepper` rows: arrows adjust the value by its declared `step`,
  *   by clicking the row's own `[data-settings-step]` button. Radix's fine-grained
- *   keyboard control is deliberately not used, because a rotary encoder arrives
- *   as arrow keys and would then fight the focus movement the wheel performs.
- * - every other row: arrows move focus, exactly like the shared hook.
+ *   keyboard control is deliberately not used, because it consumes the arrows
+ *   before focus can move.
+ * - every other row: arrows move focus.
  * - `Escape` returns focus to the first item (the category rail).
- * - `Enter` / `Space` / middle-click activate the focused row, preserving the
- *   repo-wide activation behaviour.
+ * - `Enter` / `Space` activate the focused row.
+ *
+ * There is no wheel handling on purpose: a wheel is a scrolling gesture, and
+ * `preventDefault()`-ing it here is what stopped the panel from scrolling.
  */
 export function useSettingsNavigation({
   enabled = true,
@@ -94,12 +96,6 @@ export function useSettingsNavigation({
       return index === -1 ? indexRef.current : index;
     };
 
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const current = currentIndex();
-      focusIndex(event.deltaY > 0 ? current + 1 : current - 1);
-    };
-
     const activate = (event: Event) => {
       const focused = document.activeElement;
       if (!(focused instanceof HTMLElement)) return;
@@ -134,10 +130,6 @@ export function useSettingsNavigation({
       }
     };
 
-    const onAuxClick = (event: MouseEvent) => {
-      if (event.button === 1) activate(event);
-    };
-
     const onFocusIn = () => {
       const items = getItems();
       const focused = document.activeElement;
@@ -146,9 +138,7 @@ export function useSettingsNavigation({
       if (index !== -1) indexRef.current = index;
     };
 
-    container.addEventListener("wheel", onWheel, { passive: false });
     container.addEventListener("keydown", onKeyDown);
-    container.addEventListener("auxclick", onAuxClick);
     container.addEventListener("focusin", onFocusIn);
 
     if (getItems().length > 0 && !container.contains(document.activeElement)) {
@@ -156,9 +146,7 @@ export function useSettingsNavigation({
     }
 
     return () => {
-      container.removeEventListener("wheel", onWheel);
       container.removeEventListener("keydown", onKeyDown);
-      container.removeEventListener("auxclick", onAuxClick);
       container.removeEventListener("focusin", onFocusIn);
     };
   }, [enabled, focusIndex, getItems, stepFocused]);

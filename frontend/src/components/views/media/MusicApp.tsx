@@ -5,7 +5,6 @@ import type { MusicAppProps } from "@/types/media";
 import { Button } from "@/components/ui/button";
 import { useJukeboxContext } from "@/context/jukebox";
 import { useBluetoothContext } from "@/context/bluetooth";
-import { useRotaryNavigation } from "@/hooks/useRotaryNavigation";
 import { DEFAULT_PLAYBACK_FEED } from "@/data/media";
 import { Watermark } from "./Watermark";
 import { Clock } from "./Clock";
@@ -17,9 +16,6 @@ import { SHARED_ART_ID } from "./CoverFlowItem";
 import { useI18n } from "@/i18n";
 
 const BODY_TRANSITION = { duration: 0.22, ease: "easeInOut" as const };
-
-const PLAYER_ROTARY_SELECTOR = "button, [role='button'], [tabindex='0']";
-const QUEUE_ROTARY_SELECTOR = "[data-queue-drawer] button";
 
 export function MusicApp({
   playbackFeed,
@@ -46,28 +42,6 @@ export function MusicApp({
    * back to the library instead.
    */
   const inPlayer = isJukebox && jukeboxMode === "player" && hasAlbum;
-
-  const playerRotary = useRotaryNavigation({
-    selector: showQueue ? QUEUE_ROTARY_SELECTOR : PLAYER_ROTARY_SELECTOR,
-    enabled: inPlayer,
-  });
-  const { containerRef, focusElement } = playerRotary;
-
-  const prevQueueOpen = useRef(false);
-
-  useEffect(() => {
-    const opened = showQueue && !prevQueueOpen.current;
-    prevQueueOpen.current = showQueue;
-    if (!opened) return;
-    const listbox = containerRef.current?.querySelector('[role="listbox"]');
-    const rows = listbox
-      ? Array.from(listbox.querySelectorAll<HTMLElement>("button"))
-      : [];
-    const target = rows[jukebox.state.trackIndex] ?? rows[0];
-    if (!target) return;
-    const frame = requestAnimationFrame(() => focusElement(target));
-    return () => cancelAnimationFrame(frame);
-  }, [showQueue, focusElement, containerRef, jukebox.state.trackIndex]);
 
   const handleSelectAlbum = useCallback(
     (albumId: string) => {
@@ -171,7 +145,7 @@ export function MusicApp({
   );
 
   return (
-    <div ref={containerRef} className="relative flex h-full w-full flex-col overflow-hidden">
+    <div className="relative flex h-full w-full flex-col overflow-hidden">
       {header}
       <div className="relative min-h-0 flex-1">
         <AnimatePresence mode="popLayout">

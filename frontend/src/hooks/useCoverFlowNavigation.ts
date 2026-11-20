@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+/**
+ * CoverFlow navigation: a tap selects, a horizontal drag steps through the
+ * shelf and the arrow keys do the same from a keyboard. There is no wheel or
+ * rotary handling — the panel is touch-driven, and swallowing `wheel` would
+ * take scrolling away from the shelf.
+ */
 export interface CoverFlowNavigationOptions {
   count: number;
   onSelect: (index: number) => void;
@@ -29,7 +35,6 @@ export function useCoverFlowNavigation({
     suppressClick: false,
     suppressUntil: 0,
   });
-  const wheelRef = useRef({ accum: 0, lockedUntil: 0 });
 
   countRef.current = count;
   wrapRef.current = wrap;
@@ -81,20 +86,6 @@ export function useCoverFlowNavigation({
     const container = containerRef.current;
     if (!container) return;
 
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const wheel = wheelRef.current;
-      const now = performance.now();
-      wheel.accum += event.deltaY;
-      if (now < wheel.lockedUntil) return;
-      const THRESHOLD = 90;
-      const LOCK_MS = 50;
-      if (Math.abs(wheel.accum) < THRESHOLD) return;
-      move(wheel.accum > 0 ? 1 : -1);
-      wheel.accum = wheel.accum % THRESHOLD;
-      wheel.lockedUntil = now + LOCK_MS;
-    };
-
     const onKeyDown = (event: KeyboardEvent) => {
       switch (event.key) {
         case "ArrowRight":
@@ -112,13 +103,6 @@ export function useCoverFlowNavigation({
           event.preventDefault();
           selectFocused();
           break;
-      }
-    };
-
-    const onAuxClick = (event: MouseEvent) => {
-      if (event.button === 1) {
-        event.preventDefault();
-        selectFocused();
       }
     };
 
@@ -190,9 +174,7 @@ export function useCoverFlowNavigation({
       }
     };
 
-    container.addEventListener("wheel", onWheel, { passive: false });
     container.addEventListener("keydown", onKeyDown);
-    container.addEventListener("auxclick", onAuxClick);
     container.addEventListener("pointerdown", onPointerDown);
     container.addEventListener("pointermove", onPointerMove);
     container.addEventListener("pointerup", onPointerUp);
@@ -205,9 +187,7 @@ export function useCoverFlowNavigation({
     }
 
     return () => {
-      container.removeEventListener("wheel", onWheel);
       container.removeEventListener("keydown", onKeyDown);
-      container.removeEventListener("auxclick", onAuxClick);
       container.removeEventListener("pointerdown", onPointerDown);
       container.removeEventListener("pointermove", onPointerMove);
       container.removeEventListener("pointerup", onPointerUp);

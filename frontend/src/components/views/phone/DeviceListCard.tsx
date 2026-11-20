@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils";
 import { useI18n } from "@/i18n";
 import type { BluetoothDevice } from "@/types/bluetooth";
 import { DeviceRow } from "./DeviceRow";
-import { useDragToScroll } from "./useDragToScroll";
+import { useDragToScroll } from "@/hooks/useDragToScroll";
 
 interface DeviceListCardProps {
   devices: BluetoothDevice[];

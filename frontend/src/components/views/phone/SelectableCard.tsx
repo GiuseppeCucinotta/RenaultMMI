@@ -3,11 +3,11 @@ import type { KeyboardEvent, ReactNode } from "react";
 
 interface SelectableCardProps {
   children: ReactNode;
-  /** Wired to the rotary encoder: Enter/Space activates, focus selects. */
+  /** Activated by a tap (or Enter/Space from a keyboard). */
   onSelect?: () => void;
   disabled?: boolean;
   className?: string;
-  /** Applied when the card is the rotary selection. */
+  /** Applied when the card holds focus. */
   selectedClassName?: string;
   ariaLabel?: string;
 }
@@ -15,9 +15,8 @@ interface SelectableCardProps {
 /**
  * The one interactive surface of the Phone view.
  *
- * The rotary encoder only moves focus; activation is Enter/Space (or a tap),
- * which matches `useRotaryNavigation`'s contract, so a card is a real
- * `<button>` rather than a div with click handlers.
+ * A card is a real `<button>`: a tap activates it, and Enter/Space do the same
+ * from a keyboard, so no div-with-click-handlers is needed.
  */
 export function SelectableCard({
   children,

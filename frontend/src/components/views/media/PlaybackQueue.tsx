@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { JukeboxAlbum } from "@/types/jukebox";
 import { useI18n } from "@/i18n";
+import { useDragToScroll } from "@/hooks/useDragToScroll";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 
@@ -60,14 +61,14 @@ export function PlaybackQueue({
   const reduceMotion = useReducedMotion();
   const { t } = useI18n();
   const currentRowRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
+  const listRef = useDragToScroll<HTMLDivElement>();
 
   useEffect(() => {
     const row = currentRowRef.current;
     const list = listRef.current;
     if (!row || !list) return;
     ensureRowVisible(list, row);
-  }, [album.id, currentTrackIndex]);
+  }, [album.id, currentTrackIndex, listRef]);
 
   useEffect(() => {
     const list = listRef.current;
@@ -79,7 +80,7 @@ export function PlaybackQueue({
     };
     list.addEventListener("focusin", onFocusIn);
     return () => list.removeEventListener("focusin", onFocusIn);
-  }, []);
+  }, [listRef]);
 
   return (
     <motion.div
@@ -97,7 +98,6 @@ export function PlaybackQueue({
         className="absolute inset-0 cursor-default"
       />
       <motion.aside
-        data-queue-drawer
         initial={
           reduceMotion ? { opacity: 0 } : { opacity: 0, x: QUEUE_WIDTH }
         }
@@ -134,7 +134,7 @@ export function PlaybackQueue({
             ref={listRef}
             role="listbox"
             aria-label={t("media.jukebox.queueAria")}
-            className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 py-3 [scrollbar-width:thin] [scrollbar-color:var(--warm-700)_transparent] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-warm-700/70"
+            className="min-h-0 flex-1 cursor-grab touch-pan-y overflow-x-hidden overflow-y-auto px-2 py-3 active:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {album.songs.map((song, index) => {
               const isCurrent = index === currentTrackIndex;

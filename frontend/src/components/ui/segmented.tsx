@@ -17,10 +17,10 @@ export interface SegmentedProps {
 /**
  * Segmented single-choice control.
  *
- * Chosen over a Radix dropdown because it is fully operable by rotary-only
- * input: every option is its own focusable `role="radio"` element, so the wheel
- * steps through choices with no popover to trap focus in, and the whole row
- * stays visible on the 1920x480 portrait screen.
+ * Chosen over a Radix dropdown because it is directly operable by touch: every
+ * option is its own focusable `role="radio"` button, so a tap is the whole
+ * interaction, there is no popover to trap focus in, and the row stays visible
+ * on the 1920x480 portrait screen.
  */
 export function Segmented({
   value,

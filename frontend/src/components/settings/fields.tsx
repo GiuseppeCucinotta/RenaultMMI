@@ -35,8 +35,8 @@ export interface FieldProps<T extends FieldDef> {
 /**
  * Shared row chrome: focus target, label, help text and the control slot.
  *
- * The row is `tabIndex={0}` so the wheel can focus it; clicking it bubbles to
- * the control, so pointer users never have to aim at a 32px switch.
+ * The row is `tabIndex={0}` so it is reachable by keyboard; clicking it bubbles
+ * to the control, so touch users never have to aim at a 32px switch.
  */
 function FieldRow({
   planned,
