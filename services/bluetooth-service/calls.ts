@@ -45,6 +45,8 @@ export class CallManager extends EventEmitter {
   private volume = DEFAULT_VOLUME;
   private muted = false;
   private hadCalls = false;
+  /** SCO transport state seen by the last refresh: its rising edge re-applies the mute. */
+  private transportWasActive = false;
   /** Availability seen by the last refresh: a phone that (re)appears gets the call volume. */
   private supported = false;
   private readonly startedAt = new Map<string, number>();
@@ -80,6 +82,7 @@ export class CallManager extends EventEmitter {
     if (!telephony) return;
     (telephony as Partial<NodeJS.EventEmitter>).off?.("changed", this.onChanged);
     this.supported = false;
+    this.transportWasActive = false;
     await telephony.stop();
   }
 
@@ -285,12 +288,26 @@ export class CallManager extends EventEmitter {
     for (const id of [...this.startedAt.keys()]) if (!ids.has(id)) this.startedAt.delete(id);
 
     const ended = this.hadCalls && raw.length === 0;
+    const callStarted = !this.hadCalls && raw.length > 0;
     this.hadCalls = raw.length > 0;
+    const transport = available && telephony.transportActive();
+    const transportUp = transport && !this.transportWasActive;
+    this.transportWasActive = transport;
     if (ended || (raw.length === 0 && this.muted)) {
       if (this.muted) {
         this.muted = false;
         void this.audio.setMicrophoneMuted(false).catch((error) => this.log.warn(`unmute failed: ${String(error)}`));
       }
+    } else if (raw.length > 0 && (callStarted || transportUp)) {
+      // The uplink node only exists while SCO is up, and the mute port no-ops
+      // without it: a mute pressed while dialing, or an unmute at the end of the
+      // last call (node already torn down, WirePlumber may restore the route
+      // mute), would otherwise never reach the microphone. Re-assert the
+      // published state when a call starts and whenever the node (re)appears.
+      const muted = this.muted;
+      void this.audio
+        .setMicrophoneMuted(muted)
+        .catch((error) => this.log.warn(`re-applying the microphone ${muted ? "mute" : "unmute"} failed: ${String(error)}`));
     }
     this.emit("state");
     if (ended) this.emit("call-ended");

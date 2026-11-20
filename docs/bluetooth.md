@@ -251,9 +251,14 @@ Limits of PipeWire ≤ 1.6.9, and how the service lives with them:
 - **No in-band ring report.** `inBandRing` is a heuristic: an incoming call
   while the SCO transport is already active. Otherwise the renderer plays its
   own chime.
-- **No microphone mute.** `telephony/pw-audio.ts` finds the phone's HFP input
-  node in `pw-dump` and runs `wpctl set-mute`; `muted` is published only after
-  that succeeds. `pw-dump` and `wpctl` must be on `PATH`.
+- **No microphone mute.** `telephony/pw-audio.ts` finds the phone's bluez5 HFP
+  `Audio/Sink` node (the uplink, car → phone) in `pw-dump` and runs
+  `wpctl set-mute`; `muted` is published only after that succeeds. When there
+  is no such node yet (dialing/alerting before SCO is up) or any more (SCO
+  already torn down) the port does nothing and the state is still published, so
+  `CallManager` re-applies the published mute when a call starts (an unmute,
+  which also clears a route mute WirePlumber may have restored) and every time
+  the SCO transport comes up. `pw-dump` and `wpctl` must be on `PATH`.
 
 Call ids are D-Bus object paths, so they always travel in a JSON body
 (`{ "callId": "/org/pipewire/Telephony/ag1/call1" }`), never in a URL.

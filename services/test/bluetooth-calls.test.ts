@@ -153,11 +153,12 @@ test("mute toggles the microphone and resets when calls end", async () => {
   const id = telephony.simulateIncoming("+39333");
   await manager.run({ action: "answer" });
   await manager.run({ action: "mute" });
-  assert.deepEqual(audio.muted, [true]);
+  // The call appearing applies the (unmuted) state first, then the press.
+  assert.deepEqual(audio.muted, [false, true]);
   assert.equal(manager.getState().muted, true);
   telephony.remoteHangup(id);
   assert.equal(manager.getState().muted, false);
-  assert.deepEqual(audio.muted, [true, false]);
+  assert.deepEqual(audio.muted, [false, true, false]);
   assert.equal(ended, 1);
 });
 
@@ -214,4 +215,45 @@ test("a failing microphone port leaves muted false", async () => {
   await manager.run({ action: "answer" });
   await assert.rejects(manager.run({ action: "mute" }), /mic busy/);
   assert.equal(manager.getState().muted, false);
+});
+
+test("a mute pressed before the uplink exists is re-applied when the SCO transport comes up", async () => {
+  const { manager, telephony, audio } = await harness();
+  await manager.run({ action: "dial", number: "+39333" });
+  assert.deepEqual(audio.muted, [false], "a new call starts from an applied unmute");
+  await manager.run({ action: "mute" }); // dialing: no HFP node yet, the port no-ops
+  assert.deepEqual(audio.muted, [false, true]);
+  telephony.setTransportActive(true);
+  assert.deepEqual(audio.muted, [false, true, true], "the mute reaches the node that just appeared");
+  assert.equal(manager.getState().muted, true);
+});
+
+test("the transport reappearing mid-call re-applies the current mute state", async () => {
+  const { manager, telephony, audio } = await harness();
+  const id = telephony.simulateIncoming("+39333");
+  telephony.setTransportActive(true);
+  await manager.run({ action: "answer", callId: id });
+  audio.muted = [];
+  telephony.setTransportActive(false);
+  assert.deepEqual(audio.muted, [], "a teardown applies nothing");
+  telephony.setTransportActive(true);
+  assert.deepEqual(audio.muted, [false], "an unmuted call re-asserts unmute on the new node");
+});
+
+test("every new call re-applies unmute, clearing a route mute WirePlumber restored", async () => {
+  const { manager, telephony, audio } = await harness();
+  const first = telephony.simulateIncoming("1");
+  await manager.run({ action: "answer", callId: first });
+  await manager.run({ action: "mute" });
+  telephony.remoteHangup(first); // the unmute may find no node: SCO already gone
+  audio.muted = [];
+  telephony.simulateIncoming("2");
+  assert.deepEqual(audio.muted, [false]);
+  assert.equal(manager.getState().muted, false);
+});
+
+test("the SCO transport coming up without any call applies nothing", async () => {
+  const { telephony, audio } = await harness();
+  telephony.setTransportActive(true);
+  assert.deepEqual(audio.muted, []);
 });
