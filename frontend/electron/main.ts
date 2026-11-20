@@ -52,7 +52,58 @@ const TRIP_DB_PATH = process.env.TRIP_DB_PATH
  */
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
 
+const PLAYBACK_PORTS: Record<string, string> = { jukebox: JUKEBOX_PORT, cd: CD_PORT }
+const PLAYBACK_TIMEOUT_MS = 2000
+
+async function playbackFetch(sourceId: string, path: string, init?: RequestInit): Promise<Response> {
+  const port = PLAYBACK_PORTS[sourceId]
+  if (!port) throw new Error(`no playback service for ${sourceId}`)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), PLAYBACK_TIMEOUT_MS)
+  try {
+    return await fetch(`http://127.0.0.1:${port}${path}`, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const entertainment = new EntertainmentVolumeController({
+  playback: {
+    isPlaying: async (sourceId) => {
+      try {
+        const response = await playbackFetch(sourceId, '/api/state')
+        if (!response.ok) return false
+        const body = (await response.json()) as { isPlaying?: unknown }
+        return body.isPlaying === true
+      } catch {
+        return false
+      }
+    },
+    send: async (sourceId, action) => {
+      await playbackFetch(sourceId, '/api/playback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      })
+    },
+  },
+  stepCallVolume: async (delta) => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), PLAYBACK_TIMEOUT_MS)
+    try {
+      const response = await fetch(`http://127.0.0.1:${BLUETOOTH_PORT}/api/calls`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'volume', delta }),
+        signal: controller.signal,
+      })
+      if (!response.ok) console.error(`[entertainment] call volume step failed: HTTP ${response.status}`)
+    } catch (error) {
+      console.error('[entertainment] call volume step failed:', error instanceof Error ? error.message : error)
+    } finally {
+      clearTimeout(timer)
+    }
+  },
   jukeboxPort: Number(JUKEBOX_PORT),
   bluetoothPort: Number(BLUETOOTH_PORT),
   cdPort: Number(CD_PORT),
@@ -122,6 +173,15 @@ async function setServiceSuspended(port: string, suspended: boolean): Promise<vo
   }
   throw lastError
 }
+
+ipcMain.handle('entertainment:set-interrupted', (_event, payload: { active?: unknown }) =>
+  entertainment.setInterrupted(payload?.active === true),
+)
+
+ipcMain.handle('entertainment:step-volume', (_event, payload: { delta?: unknown }) => {
+  const delta = Number(payload?.delta)
+  return Number.isFinite(delta) ? entertainment.stepVolume(delta) : entertainment.getState()
+})
 
 ipcMain.handle('entertainment:set-source', (_event, payload: { sourceId?: unknown }) => {
   const sourceId = typeof payload?.sourceId === 'string' ? payload.sourceId : ''

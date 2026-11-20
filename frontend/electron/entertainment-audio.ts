@@ -5,6 +5,12 @@ export interface EntertainmentVolumeState {
   activeSourceId: string
 }
 
+/** Reads and drives an entertainment source's playback (used to pause music during calls). */
+export interface PlaybackPort {
+  isPlaying(sourceId: string): Promise<boolean>
+  send(sourceId: string, action: 'play' | 'pause'): Promise<void>
+}
+
 interface VolumeBackend {
   apply(percent: number): Promise<void>
 }
@@ -72,6 +78,10 @@ export class EntertainmentVolumeController extends EventEmitter {
 
   private operations: Promise<unknown> = Promise.resolve()
   private readonly setSourceSuspended: (sourceId: string, suspended: boolean) => Promise<void>
+  private readonly playback?: PlaybackPort
+  private readonly stepCallVolume?: (delta: number) => Promise<void>
+  private interrupted = false
+  private resumeSourceId: string | null = null
 
   constructor(options: {
     jukeboxPort: number
@@ -79,8 +89,12 @@ export class EntertainmentVolumeController extends EventEmitter {
     cdPort: number
     defaultSourceId: string
     setSourceSuspended: (sourceId: string, suspended: boolean) => Promise<void>
+    playback?: PlaybackPort
+    stepCallVolume?: (delta: number) => Promise<void>
   }) {
     super()
+    this.playback = options.playback
+    this.stepCallVolume = options.stepCallVolume
     this.volume = VOLUME_DEFAULT
     this.activeSourceId = options.defaultSourceId
     this.setSourceSuspended = options.setSourceSuspended
@@ -135,6 +149,64 @@ export class EntertainmentVolumeController extends EventEmitter {
       await this.applyVolume()
       this.emit('state', this.getState())
       return this.getState()
+    })
+  }
+
+  isInterrupted(): boolean {
+    return this.interrupted
+  }
+
+  /**
+   * A call (or voice assistant session) is taking over the audio path. Pauses
+   * the active source if it is playing and resumes it afterwards, but only if
+   * the source is still the same one. Bluetooth is never touched: the phone
+   * itself switches its media off for a call. Idempotent.
+   */
+  setInterrupted(active: boolean): Promise<EntertainmentVolumeState> {
+    return this.enqueue(async () => {
+      if (active === this.interrupted) return this.getState()
+      this.interrupted = active
+      const playback = this.playback
+      if (active) {
+        const sourceId = this.activeSourceId
+        this.resumeSourceId = null
+        if (playback && sourceId !== 'bluetooth') {
+          try {
+            if (await playback.isPlaying(sourceId)) {
+              await playback.send(sourceId, 'pause')
+              this.resumeSourceId = sourceId
+            }
+          } catch (error) {
+            console.error(`[entertainment] failed to pause ${sourceId}:`, error instanceof Error ? error.message : error)
+          }
+        }
+      } else {
+        const resume = this.resumeSourceId
+        this.resumeSourceId = null
+        if (playback && resume && resume === this.activeSourceId) {
+          try {
+            await playback.send(resume, 'play')
+          } catch (error) {
+            console.error(`[entertainment] failed to resume ${resume}:`, error instanceof Error ? error.message : error)
+          }
+        }
+      }
+      return this.getState()
+    })
+  }
+
+  /** Volume step: the call volume while interrupted, the entertainment volume otherwise. */
+  stepVolume(delta: number): Promise<EntertainmentVolumeState> {
+    return this.enqueue(async () => {
+      if (this.interrupted) {
+        try {
+          await this.stepCallVolume?.(delta)
+        } catch (error) {
+          console.error('[entertainment] failed to step call volume:', error instanceof Error ? error.message : error)
+        }
+        return this.getState()
+      }
+      return this.setVolume(this.volume + delta)
     })
   }
 

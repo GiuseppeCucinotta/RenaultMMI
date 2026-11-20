@@ -85,6 +85,10 @@ contextBridge.exposeInMainWorld("entertainmentAudio", {
     ipcRenderer.invoke("entertainment:set-volume", { volume }) as Promise<EntertainmentVolumeState>,
   setActiveSource: (sourceId: string): Promise<EntertainmentVolumeState> =>
     ipcRenderer.invoke("entertainment:set-source", { sourceId }) as Promise<EntertainmentVolumeState>,
+  setInterrupted: (active: boolean): Promise<EntertainmentVolumeState> =>
+    ipcRenderer.invoke("entertainment:set-interrupted", { active }) as Promise<EntertainmentVolumeState>,
+  stepVolume: (delta: number): Promise<EntertainmentVolumeState> =>
+    ipcRenderer.invoke("entertainment:step-volume", { delta }) as Promise<EntertainmentVolumeState>,
   onStateChanged: (callback: (state: EntertainmentVolumeState) => void): (() => void) => {
     const listener = (_: Electron.IpcRendererEvent, state: unknown) => callback(state as EntertainmentVolumeState);
     ipcRenderer.on("entertainment:state-changed", listener);

@@ -53,6 +53,8 @@ declare global {
     getState: () => Promise<EntertainmentVolumeState>;
     setVolume: (volume: number) => Promise<EntertainmentVolumeState>;
     setActiveSource: (sourceId: string) => Promise<EntertainmentVolumeState>;
+    setInterrupted: (active: boolean) => Promise<EntertainmentVolumeState>;
+    stepVolume: (delta: number) => Promise<EntertainmentVolumeState>;
     onStateChanged: (callback: (state: EntertainmentVolumeState) => void) => () => void;
   }
 

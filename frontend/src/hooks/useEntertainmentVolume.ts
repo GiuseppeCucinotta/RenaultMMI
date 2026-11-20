@@ -69,6 +69,16 @@ export function useEntertainmentVolume(): UseEntertainmentVolumeResult {
 
   const adjustVolume = useCallback(
     async (delta: number) => {
+      const api = window.entertainmentAudio;
+      if (api) {
+        // main decides: call volume while a call is active, else entertainment
+        try {
+          setState(await api.stepVolume(delta));
+        } catch {
+          // main will broadcast the authoritative state if it differs
+        }
+        return;
+      }
       const next = Math.max(
         0,
         Math.min(ENTERTAINMENT_VOLUME_MAX, volumeRef.current + delta),
