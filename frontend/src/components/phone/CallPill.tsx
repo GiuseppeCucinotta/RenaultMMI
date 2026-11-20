@@ -4,6 +4,7 @@ import { Grid3x3, Mic, MicOff, Phone, PhoneForwarded, PhoneOff } from "lucide-re
 import { useBluetoothContext } from "@/context/bluetooth";
 import { useI18n } from "@/i18n";
 import { OsdVolumeBar } from "@/components/OsdVolumeBar";
+import { useNow } from "@/hooks/useNow";
 import { ContactAvatar } from "@/components/phone/ContactAvatar";
 import { DialPad } from "@/components/phone/DialPad";
 import { CALL_VOLUME_MAX, VOLUME_OSD_HIDE_DELAY_MS } from "@/constants/entertainment";
@@ -41,7 +42,7 @@ export function CallPill({ view, onOpen }: CallPillProps) {
     primary !== null &&
     primary.startedAt !== null &&
     (primary.state === "active" || primary.state === "held");
-  const now = useSecondTicker(timed);
+  const now = useNow(1000, timed);
 
   const send = (req: CallActionRequest) => {
     void callAction(req);
@@ -259,18 +260,6 @@ function PillButton({ label, onClick, tone = "neutral", pressed, children }: Pil
       {children}
     </button>
   );
-}
-
-/** Wall clock, ticking once a second only while `enabled` (the live call timer). */
-function useSecondTicker(enabled: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!enabled) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [enabled]);
-  return now;
 }
 
 /**

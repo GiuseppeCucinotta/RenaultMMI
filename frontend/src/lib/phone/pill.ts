@@ -56,3 +56,17 @@ export function pillCalls(calls: BluetoothCalls): PillCalls {
     }
   }
 }
+
+/**
+ * The call the in-call screen centres on: the one the driver picked from the
+ * list while it exists, else a ringing call (its answer buttons must be in
+ * reach), else the call in use.
+ */
+export function inCallFocus(calls: BluetoothCalls, selectedId: string | null): BluetoothCall | null {
+  const list = calls.calls;
+  const selected = selectedId ? list.find((call) => call.id === selectedId) : undefined;
+  if (selected) return selected;
+  const ringing = list.find((call) => call.state === "incoming" || call.state === "waiting");
+  if (ringing) return ringing;
+  return pillCalls(calls).primary ?? list[0] ?? null;
+}

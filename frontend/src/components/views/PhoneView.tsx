@@ -1,22 +1,25 @@
-import { useMemo } from "react";
-import { motion, useReducedMotion } from "framer-motion";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AlertCircle, Loader2, X } from "lucide-react";
 import { useBluetoothContext } from "@/context/bluetooth";
+import { usePhonebook } from "@/hooks/usePhonebook";
 import { useI18n } from "@/i18n";
-import { ConnectedPhoneScreen } from "@/components/views/phone/ConnectedPhoneScreen";
 import { DeviceListCard } from "@/components/views/phone/DeviceListCard";
+import { InCallScreen } from "@/components/views/phone/InCallScreen";
+import { PhoneHome } from "@/components/views/phone/PhoneHome";
 import { PairingModal } from "@/components/views/phone/PairingModal";
 import { BluetoothArtwork } from "@/components/views/phone/BluetoothArtwork";
 import { useScanWindow } from "@/components/views/phone/useScanWindow";
-import type { BluetoothDevice } from "@/types/bluetooth";
+import type { BluetoothDevice, ReconnectState } from "@/types/bluetooth";
+
+/** How long an inline failure stays up unless dismissed. */
+const NOTICE_MS = 6000;
 
 /**
- * Phone source view.
- *
- * Two states, one switch: with no phone connected it shows the connect screen
- * from the design (status column + "List of devices"), and with a phone
- * connected it shows the connection summary plus the placeholder cards that
- * future call features will fill in. When several phones are connected the one
- * flagged `primary` wins.
+ * Phone app (design §7.3), three states: no phone connected → the connect
+ * screen (with the auto-reconnect line); a call exists → the in-call screen;
+ * otherwise the column layout. When several phones are connected the one
+ * flagged `primary` wins. Every failed action surfaces as an inline notice.
  */
 export function PhoneView() {
   const {
@@ -28,7 +31,11 @@ export function PhoneView() {
     actionError,
     clearActionError,
     pairing,
+    callAction,
   } = useBluetoothContext();
+  const { t } = useI18n();
+  const phonebook = usePhonebook();
+  const [notice, setNotice] = useState<string | null>(null);
 
   const primary = useMemo<BluetoothDevice | null>(() => {
     const connected = state.devices.filter((device) => device.connected);
@@ -38,6 +45,33 @@ export function PhoneView() {
   useScanWindow(primary == null, scan);
   const reduceMotion = useReducedMotion();
 
+  const canDial = state.calls.canDial;
+  const dial = useCallback(
+    (number: string) => {
+      const trimmed = number.trim();
+      if (!trimmed) return;
+      if (!canDial) {
+        setNotice(t("phone.app.cannotDial"));
+        return;
+      }
+      setNotice(null);
+      void callAction({ action: "dial", number: trimmed });
+    },
+    [callAction, canDial, t],
+  );
+
+  // A failed call or phone action from the hook (no device row to show it on).
+  const shownNotice = notice ?? (actionError && actionError.deviceId == null ? actionError.message : null);
+  const dismissNotice = useCallback(() => {
+    setNotice(null);
+    clearActionError();
+  }, [clearActionError]);
+  useEffect(() => {
+    if (!shownNotice || !primary) return;
+    const timer = window.setTimeout(dismissNotice, NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [shownNotice, primary, dismissNotice]);
+
   return (
     <motion.div
       initial={{ opacity: 0 }}
@@ -45,11 +79,33 @@ export function PhoneView() {
       transition={{ duration: reduceMotion ? 0 : 0.3, ease: "easeOut" }}
       className="relative flex h-full w-full flex-col pr-2 pt-1"
     >
-      {primary ? (
-        <ConnectedPhoneScreen
+      {primary && state.calls.calls.length > 0 ? (
+        <InCallScreen
+          calls={state.calls}
+          contacts={phonebook.contacts}
+          onAction={callAction}
+          onDial={dial}
+        />
+      ) : primary ? (
+        <PhoneHome
           device={primary}
-          busy={busyDeviceId === primary.id}
-          onDisconnect={() => void phoneAction("disconnect", primary.id)}
+          calls={state.calls}
+          phonebook={phonebook}
+          onDial={dial}
+          onNotice={setNotice}
+          devicesPanel={{
+            devices: state.devices,
+            discovering: state.discovering,
+            adapterPowered: state.adapter.powered,
+            busyDeviceId,
+            actionError,
+            onRefresh: () => void scan("start"),
+            onStopScan: () => void scan("stop"),
+            onConnect: (device) => void phoneAction("connect", device.id),
+            onForget: (device) => void phoneAction("forget", device.id),
+            onDisconnect: () => void phoneAction("disconnect", primary.id),
+            onDismissError: clearActionError,
+          }}
         />
       ) : (
         <ConnectScreen
@@ -57,6 +113,7 @@ export function PhoneView() {
           discovering={state.discovering}
           adapterPowered={state.adapter.powered}
           available={state.available}
+          reconnect={state.reconnect}
           busyDeviceId={busyDeviceId}
           actionError={actionError}
           onRefresh={() => void scan("start")}
@@ -65,6 +122,31 @@ export function PhoneView() {
           onDismissError={clearActionError}
         />
       )}
+
+      <AnimatePresence>
+        {primary && shownNotice ? (
+          <motion.div
+            key="notice"
+            role="alert"
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -12 }}
+            transition={{ duration: reduceMotion ? 0 : 0.2 }}
+            className="absolute left-1/2 top-3 z-30 flex max-w-[48rem] -translate-x-1/2 items-center gap-3 rounded-2xl border border-red-400/40 bg-warm-950/95 py-2 pl-4 pr-2 shadow-[0_8px_32px_rgba(0,0,0,0.55)] backdrop-blur-md"
+          >
+            <AlertCircle className="size-5 shrink-0 text-red-300" />
+            <span className="min-w-0 truncate text-base text-warm-50">{shownNotice}</span>
+            <button
+              type="button"
+              onClick={dismissNotice}
+              aria-label={t("phone.app.dismiss")}
+              className="flex size-12 shrink-0 items-center justify-center rounded-full text-warm-200 active:bg-warm-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500"
+            >
+              <X className="size-6" />
+            </button>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       {/*
         The modal owns the whole pairing interaction: it is shown while the
@@ -87,6 +169,7 @@ interface ConnectScreenProps {
   discovering: boolean;
   adapterPowered: boolean;
   available: boolean;
+  reconnect: ReconnectState;
   busyDeviceId: string | null;
   actionError: { deviceId: string | null; message: string } | null;
   onRefresh: () => void;
@@ -101,6 +184,7 @@ function ConnectScreen({
   discovering,
   adapterPowered,
   available,
+  reconnect,
   busyDeviceId,
   actionError,
   onRefresh,
@@ -145,6 +229,13 @@ function ConnectScreen({
           <p className="mt-4 max-w-lg text-lg leading-relaxed text-amber-100/75">
             {t("phone.notConnected.subtitle")}
           </p>
+
+          {reconnect.status === "searching" ? (
+            <p className="mt-6 flex items-center gap-3 text-lg text-amber-200/80" role="status">
+              <Loader2 className="size-5 animate-spin" />
+              {t("phone.reconnect.searching", { name: reconnect.target ?? "" })}
+            </p>
+          ) : null}
 
           {!available ? (
             <p className="mt-6 text-sm text-amber-200/60">{t("phone.notConnected.serviceDown")}</p>

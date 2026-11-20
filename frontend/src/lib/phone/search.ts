@@ -39,3 +39,30 @@ export function uniqueNumberMatch(contacts: Contact[], digits: string): Contact 
   );
   return matches.length === 1 ? matches[0]! : null;
 }
+
+export interface ContactSection {
+  /** "A"…"Z", or "#" for names that do not start with a letter. */
+  letter: string;
+  contacts: Contact[];
+}
+
+/** A–Z sections for the contacts list, accent-insensitive; "#" comes last. */
+export function contactSections(contacts: Contact[]): ContactSection[] {
+  const keyed = contacts.map((contact) => {
+    const folded = fold(contact.name.trim());
+    const first = folded.charAt(0).toUpperCase();
+    return { contact, folded, letter: /^\p{L}$/u.test(first) ? first : "#" };
+  });
+  keyed.sort((a, b) => {
+    if (a.letter === "#" && b.letter !== "#") return 1;
+    if (b.letter === "#" && a.letter !== "#") return -1;
+    return a.folded.localeCompare(b.folded);
+  });
+  const sections: ContactSection[] = [];
+  for (const entry of keyed) {
+    const last = sections[sections.length - 1];
+    if (last && last.letter === entry.letter) last.contacts.push(entry.contact);
+    else sections.push({ letter: entry.letter, contacts: [entry.contact] });
+  }
+  return sections;
+}
