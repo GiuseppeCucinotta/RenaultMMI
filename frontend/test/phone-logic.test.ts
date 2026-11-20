@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { IDLE_BLUETOOTH_STATE } from "../src/data/bluetooth.mock";
 import { MOCK_CONTACTS } from "../src/data/phone.mock";
+import { createLatestGate } from "../src/lib/phone/latest-gate";
 import { formatCallDuration, formatRecentTime } from "../src/lib/phone/format";
 import { reduceMockCalls } from "../src/lib/phone/mock-calls";
 import {
@@ -117,5 +118,22 @@ describe("mock calls", () => {
     assert.deepEqual(swapped.calls.map((c) => c.state), ["held", "active"]);
     const back = reduceMockCalls(swapped, { action: "swap" }, 5);
     assert.deepEqual(back.calls.map((c) => c.state), ["active", "held"]);
+  });
+});
+
+describe("latest gate", () => {
+  it("rejects an older id once a newer one began", () => {
+    const gate = createLatestGate();
+    const first = gate.begin();
+    const second = gate.begin();
+    assert.equal(gate.isCurrent(first), false);
+    assert.equal(gate.isCurrent(second), true);
+  });
+
+  it("invalidate rejects every in-flight id", () => {
+    const gate = createLatestGate();
+    const id = gate.begin();
+    gate.invalidate();
+    assert.equal(gate.isCurrent(id), false);
   });
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBluetoothContext } from "@/context/bluetooth";
+import { createLatestGate } from "@/lib/phone/latest-gate";
 import { MOCK_CONTACTS, mockRecents } from "@/data/phone.mock";
 import {
   fetchContacts,
@@ -30,20 +31,32 @@ export function usePhonebook(): UsePhonebookResult {
   const { revision, status, error } = state.phonebook;
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [recents, setRecents] = useState<CallRecord[]>([]);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const baseUrlRef = useRef<string | null>(null);
+  const gateRef = useRef(createLatestGate());
+
+  // An unmount invalidates any in-flight load.
+  useEffect(() => {
+    const gate = gateRef.current;
+    return () => gate.invalidate();
+  }, []);
 
   const load = useCallback(async () => {
-    const baseUrl = baseUrlRef.current ?? (await getBluetoothEndpoint());
-    baseUrlRef.current = baseUrl;
+    const id = gateRef.current.begin();
     try {
+      const baseUrl = baseUrlRef.current ?? (await getBluetoothEndpoint());
+      baseUrlRef.current = baseUrl;
       const [loadedContacts, loadedRecents] = await Promise.all([
         fetchContacts(baseUrl),
         fetchRecents(baseUrl),
       ]);
+      if (!gateRef.current.isCurrent(id)) return;
       setContacts(loadedContacts.contacts);
       setRecents(loadedRecents.recents);
-    } catch {
-      // keep what we have; the summary status carries the user-facing error
+      setFetchError(null);
+    } catch (error) {
+      if (!gateRef.current.isCurrent(id)) return;
+      setFetchError(error instanceof Error ? error.message : "Could not load the phonebook");
     }
   }, []);
 
@@ -83,8 +96,8 @@ export function usePhonebook(): UsePhonebookResult {
 
   const mockActive = mode === "mock";
   return {
-    status: mockActive ? "ready" : status,
-    error: mockActive ? null : error,
+    status: mockActive ? "ready" : fetchError ? "error" : status,
+    error: mockActive ? null : (fetchError ?? error),
     contacts,
     recents,
     favorites: contacts.filter((entry) => entry.favorite),
