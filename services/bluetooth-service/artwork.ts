@@ -380,7 +380,7 @@ export class ArtworkService extends EventEmitter {
   }
 }
 
-function defaultObexBus(): MessageBus | null {
+export function defaultObexBus(): MessageBus | null {
   try {
     return dbus.sessionBus();
   } catch {

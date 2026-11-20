@@ -129,6 +129,9 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
       pairing: (ctx) => this.handlePairing(ctx),
       calls: (ctx) => this.handleCalls(ctx),
       "voice-assistant": (ctx) => this.handleVoiceAssistant(ctx),
+      contacts: (ctx) => this.handleContacts(ctx),
+      recents: (ctx) => this.handleRecents(ctx),
+      favorites: (ctx) => this.handleFavorites(ctx),
       ...(this.devTelephony ? { dev: (ctx: RouteContext) => this.handleDev(ctx) } : {}),
     };
   }
@@ -223,6 +226,43 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
     if (action !== "activate" && action !== "cancel") throw new HttpError(400, "Unknown voice assistant action");
     await this.manager.voiceAssistant(action);
     sendJson(ctx.res, 200, this.getState());
+  }
+
+  /**
+   * `GET /api/contacts` — `{ revision, contacts }` of the active phone.
+   * `POST /api/contacts/sync` — forces a full pull; answers the phonebook summary.
+   */
+  private async handleContacts(ctx: RouteContext): Promise<void> {
+    const sub = ctx.parts[2];
+    if (sub === undefined) {
+      requireMethod(ctx, "GET");
+      sendJson(ctx.res, 200, this.manager.getContacts());
+      return;
+    }
+    if (sub !== "sync" || ctx.parts.length > 3) {
+      sendNotFound(ctx.res);
+      return;
+    }
+    requireMethod(ctx, "POST");
+    await this.manager.syncContacts();
+    sendJson(ctx.res, 200, this.getState().phonebook);
+  }
+
+  /** `GET /api/recents` — `{ revision, recents }`, newest first. */
+  private handleRecents(ctx: RouteContext): void {
+    requireMethod(ctx, "GET");
+    sendJson(ctx.res, 200, this.manager.getRecents());
+  }
+
+  /** `POST /api/favorites` — `{ action: "add" | "remove", contactKey }`. */
+  private async handleFavorites(ctx: RouteContext): Promise<void> {
+    requireMethod(ctx, "POST");
+    const body = await ctx.body();
+    const action = requireString(body.action, "action");
+    if (action !== "add" && action !== "remove") throw new HttpError(400, "Unknown favorites action");
+    const contactKey = requireString(body.contactKey, "contactKey");
+    await this.manager.setFavorite(contactKey, action === "add");
+    sendJson(ctx.res, 200, this.getState().phonebook);
   }
 
   /** `POST /api/dev/telephony` — dev only: plays the phone's side of a call. */

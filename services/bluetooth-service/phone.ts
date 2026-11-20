@@ -1,8 +1,8 @@
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import type { Logger } from "../shared/logger.js";
+import { errorMessage, type Logger } from "../shared/logger.js";
 import { HttpError } from "../shared/service-http.js";
-import { ArtworkService } from "./artwork.js";
+import { ArtworkService, defaultObexBus } from "./artwork.js";
 import { BlueZClient, type BluezPlayer } from "./bluez.js";
 import { CallManager, NOOP_CALL_AUDIO } from "./calls.js";
 import { FakeTelephony } from "./telephony/fake.js";
@@ -14,6 +14,10 @@ import { logger as defaultLogger } from "./logger.js";
 import { MediaController } from "./media.js";
 import { PairingManager } from "./pairing.js";
 import { PairingAgent } from "./agent.js";
+import { PhonebookManager } from "./phonebook/manager.js";
+import { PbapClient } from "./phonebook/pbap.js";
+import type { PhonebookPort } from "./phonebook/port.js";
+import { PhonebookStore } from "./phonebook/store.js";
 import type { AgentPort, BluezPort } from "./ports.js";
 import { capabilitiesOf, classifyDeviceKind, isPhoneCandidate } from "./devices.js";
 import {
@@ -27,6 +31,8 @@ import {
   type BluetoothPlaybackAction,
   type BluetoothState,
   type BluetoothTrack,
+  type CallRecord,
+  type Contact,
 } from "./types.js";
 
 /** Actions that only ever target one phone. */
@@ -54,6 +60,12 @@ export interface PhoneManagerOptions {
    */
   telephony?: TelephonyPort | null;
   callAudio?: CallAudioPort;
+  /**
+   * Phonebook source. `undefined` = PBAP over obexd (session bus, opened on the
+   * first pull); `null` = none, the phonebook reports `"unsupported"`. Tests
+   * pass `null` or a fake so nothing can reach obexd.
+   */
+  phonebookPort?: PhonebookPort | null;
 }
 
 /**
@@ -73,6 +85,10 @@ export class PhoneManager extends EventEmitter {
   private readonly artwork: ArtworkService;
   private readonly calls: CallManager;
   private readonly telephony: TelephonyPort | null;
+  private readonly phonebookStore: PhonebookStore;
+  private readonly phonebook: PhonebookManager;
+  /** The PBAP client this manager created (and so must close), if any. */
+  private readonly pbap: PbapClient | null;
   private readonly logger: Logger;
   private readonly showAllDevices: boolean;
 
@@ -82,8 +98,8 @@ export class PhoneManager extends EventEmitter {
   private connectionClock = 0;
   private connectedSequence = new Map<string, number>();
   private lastPrimary: string | null = null;
-  /** The primary-phone address the telephony adapter last tracked. */
-  private telephonyAddress: string | null = null;
+  /** The primary-phone address telephony and the phonebook last tracked. */
+  private primaryAddress: string | null = null;
   private startedTick = false;
 
   constructor(options: PhoneManagerOptions) {
@@ -129,6 +145,21 @@ export class PhoneManager extends EventEmitter {
       });
     this.calls.on("state", () => this.publish());
 
+    this.pbap = options.phonebookPort === undefined ? new PbapClient(defaultObexBus, { logger: this.logger }) : null;
+    this.phonebookStore = new PhonebookStore(options.config.phonebookDir);
+    this.phonebook = new PhonebookManager({
+      store: this.phonebookStore,
+      port: options.phonebookPort === undefined ? this.pbap : options.phonebookPort,
+      logger: this.logger,
+    });
+    this.phonebook.on("state", () => this.publish());
+    this.calls.setNameResolver((number) => this.phonebook.resolveName(number));
+    this.calls.on("call-ended", () => {
+      this.phonebook
+        .refreshRecents()
+        .catch((error: unknown) => this.logger.warn(`call history refresh failed: ${errorMessage(error)}`));
+    });
+
     this.bluez.on("changed", () => this.onBluezChanged());
     this.bluez.on("device-connected", () => void this.onPrimaryConnected());
     this.bluez.on("discovery-stopped", () => this.publish());
@@ -152,6 +183,8 @@ export class PhoneManager extends EventEmitter {
     }
     await this.registerAgent();
     await this.bluez.setPairable(true);
+    // A phone already connected at (re)start gets its phonebook too.
+    this.syncPrimaryPhone();
     // A connectable, pairable controller is the whole point of the car: the
     // phone has to be able to find and pair with us too.
     this.available = this.bluez.isAvailable();
@@ -168,6 +201,7 @@ export class PhoneManager extends EventEmitter {
     await this.bluez.disconnect();
     await this.calls.stop();
     await this.artwork.stop();
+    this.pbap?.close();
   }
 
   /**
@@ -318,11 +352,36 @@ export class PhoneManager extends EventEmitter {
     this.publish();
   }
 
+  /** `GET /api/contacts` — the active phone's contacts (`[]` without one). */
+  getContacts(): { revision: number; contacts: Contact[] } {
+    return { revision: this.phonebook.getSummary().revision, contacts: this.phonebook.getContacts() };
+  }
+
+  /** `GET /api/recents` — the active phone's call history, newest first. */
+  getRecents(): { revision: number; recents: CallRecord[] } {
+    return { revision: this.phonebook.getSummary().revision, recents: this.phonebook.getRecents() };
+  }
+
+  /** `POST /api/favorites` — unknown contact (or no phone) → 404. */
+  async setFavorite(contactKey: string, on: boolean): Promise<void> {
+    await this.phonebook.setFavorite(contactKey, on);
+  }
+
+  /** `POST /api/contacts/sync` — a full pull, ignoring matching folder versions. */
+  async syncContacts(): Promise<void> {
+    try {
+      await this.phonebook.forceSync();
+    } catch (error) {
+      // The state already carries `status: "error"`; the caller gets the reason too.
+      throw new HttpError(502, `Phonebook sync failed: ${errorMessage(error)}`);
+    }
+  }
+
   /* -------------------------------- internals ------------------------------ */
 
   private onBluezChanged(): void {
     this.available = this.bluez.isAvailable();
-    this.syncTelephonyPhone();
+    this.syncPrimaryPhone();
     this.pairing.syncDeviceNames();
     if (!this.startedTick && this.bluez.isAvailable()) {
       this.startedTick = true;
@@ -336,20 +395,30 @@ export class PhoneManager extends EventEmitter {
     this.available = false;
     this.connectedSequence.clear();
     this.lastPrimary = null;
-    this.syncTelephonyPhone();
+    this.syncPrimaryPhone();
     this.media.setActivePhone(null, null, null);
     this.publish();
   }
 
   /**
-   * The PipeWire adapter tracks the gateway of the primary phone only, so it
-   * re-resolves that gateway whenever the primary phone changes.
+   * Telephony and the phonebook follow the primary phone only. The PipeWire
+   * adapter re-resolves its gateway, and the phonebook switches to that phone's
+   * cache (then syncs) — or clears when no phone is left. Runs from BlueZ event
+   * handlers, so failures are logged, never thrown.
    */
-  private syncTelephonyPhone(): void {
+  private syncPrimaryPhone(): void {
     const address = this.bluez.getActiveDevice()?.address ?? null;
-    if (address === this.telephonyAddress) return;
-    this.telephonyAddress = address;
+    if (address === this.primaryAddress) return;
+    this.primaryAddress = address;
     if (this.telephony instanceof PipewireTelephony) this.telephony.refresh();
+    this.phonebook
+      .setActivePhone(address)
+      .catch((error: unknown) => this.logger.warn(`phonebook switch failed: ${errorMessage(error)}`));
+    if (address !== null) {
+      this.phonebookStore
+        .recordConnected(address, Date.now())
+        .catch((error: unknown) => this.logger.warn(`could not record the connection: ${errorMessage(error)}`));
+    }
   }
 
   /**
@@ -378,7 +447,7 @@ export class PhoneManager extends EventEmitter {
       }
     }
 
-    this.syncTelephonyPhone();
+    this.syncPrimaryPhone();
     if (this.lastPrimary !== primary.path) {
       this.lastPrimary = primary.path;
       await this.media.restoreVolume();
@@ -428,6 +497,7 @@ export class PhoneManager extends EventEmitter {
         pairing: this.pairing.getState(),
         media: this.media.getState(),
         calls: this.calls.getState(),
+        phonebook: this.phonebook.getSummary(),
       };
       this.emit("state", this.state);
       return;
@@ -457,6 +527,7 @@ export class PhoneManager extends EventEmitter {
       pairing: this.pairing.getState(),
       media: this.media.getState(),
       calls: this.calls.getState(),
+      phonebook: this.phonebook.getSummary(),
     };
 
     this.state = next;

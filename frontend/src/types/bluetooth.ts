@@ -131,6 +131,31 @@ export interface CallActionRequest {
   delta?: number;
 }
 
+/* Phonebook — mirrors services/bluetooth-service/phonebook/manager.ts. */
+
+export interface Contact {
+  key: string;
+  name: string;
+  initials: string;
+  favorite: boolean;
+  numbers: { number: string; label: "mobile" | "home" | "work" | "other" }[];
+}
+
+export interface CallRecord {
+  direction: "in" | "out" | "missed";
+  number: string;
+  contactKey: string | null;
+  name: string | null;
+  at: number;
+}
+
+export interface PhonebookSummary {
+  status: "idle" | "syncing" | "ready" | "error" | "unsupported";
+  contacts: number;
+  revision: number;
+  error: string | null;
+}
+
 export interface BluetoothState {
   available: boolean;
   adapter: BluetoothAdapter;
@@ -139,6 +164,8 @@ export interface BluetoothState {
   pairing: BluetoothPairing;
   media: BluetoothMedia;
   calls: BluetoothCalls;
+  /** Summary only; fetch `/api/contacts` and `/api/recents` when `revision` changes. */
+  phonebook: PhonebookSummary;
 }
 
 export interface BluetoothHealth {

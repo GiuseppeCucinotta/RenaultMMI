@@ -419,6 +419,7 @@ test("PhoneManager refreshes the PipeWire adapter when the primary phone changes
     telephony,
     // Never let the default PipewireCallAudio spawn pw-dump from a test.
     callAudio: NOOP_CALL_AUDIO,
+    phonebookPort: null,
   });
   await manager.start();
   assert.equal(manager.getState().calls.supported, false);

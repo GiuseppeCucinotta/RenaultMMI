@@ -8,7 +8,10 @@
  * timers) stays an implementation detail behind {@link PhoneManager}.
  */
 
+import type { PhonebookSummary } from "./phonebook/manager.js";
 import type { TelephonyCallState } from "./telephony/port.js";
+
+export type { CallRecord, Contact, PhonebookSummary } from "./phonebook/manager.js";
 
 /* --------------------------------- adapter -------------------------------- */
 
@@ -185,6 +188,8 @@ export interface BluetoothState {
   pairing: BluetoothPairing;
   media: BluetoothMedia;
   calls: BluetoothCalls;
+  /** Summary only; the lists are fetched from `/api/contacts` and `/api/recents` when `revision` changes. */
+  phonebook: PhonebookSummary;
 }
 
 /* ------------------------------- api payloads ----------------------------- */
@@ -271,6 +276,13 @@ export const IDLE_CALLS: BluetoothCalls = {
   voiceAssistant: { active: false },
 };
 
+export const IDLE_PHONEBOOK: PhonebookSummary = {
+  status: "idle",
+  contacts: 0,
+  revision: 0,
+  error: null,
+};
+
 export const IDLE_BLUETOOTH_STATE: BluetoothState = {
   available: false,
   adapter: NO_ADAPTER,
@@ -279,4 +291,5 @@ export const IDLE_BLUETOOTH_STATE: BluetoothState = {
   pairing: IDLE_PAIRING,
   media: IDLE_MEDIA,
   calls: IDLE_CALLS,
+  phonebook: IDLE_PHONEBOOK,
 };
