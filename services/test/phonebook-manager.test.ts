@@ -187,6 +187,63 @@ describe("PhonebookManager", () => {
     assert.equal(manager.getContacts().length, 0);
   });
 
+  it("A to B switch with a slow load never leaks A's data into B", async () => {
+    const B = "AA:BB:CC:DD:EE:02";
+    const port = new FakePhonebookPort();
+    const { manager, store } = make(port);
+    await manager.setActivePhone(ADDR);
+    await waitFor(() => manager.getSummary().status === "ready");
+    await manager.setFavorite("u1", true);
+
+    const realLoad = store.load.bind(store);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    store.load = async (address: string) => {
+      await gate;
+      return realLoad(address);
+    };
+    port.version = { databaseId: "other", primaryCounter: "9" };
+    port.contactsText = card("b1", "Luca Verdi", "+39 340 999");
+    const switching = manager.setActivePhone(B);
+    assert.equal(manager.getContacts().length, 0);
+    assert.equal(manager.resolveName("3331234567"), null);
+    const forced = manager.forceSync();
+    const favorited = assert.rejects(manager.setFavorite("u1", true), { status: 404 });
+    release();
+    await favorited;
+    await switching;
+    await forced;
+    await waitFor(() => manager.getSummary().status === "ready");
+    assert.deepEqual(manager.getContacts().map((c) => c.name), ["Luca Verdi"]);
+    const saved = await store.load(B);
+    assert.deepEqual(saved.favorites, []);
+    assert.equal(saved.version?.databaseId, "other");
+    assert.deepEqual(saved.contacts.map((c) => c.name), ["Luca Verdi"]);
+  });
+
+  it("refreshRecents overlapping a slow sync: the newer recents win", async () => {
+    const port = new FakePhonebookPort();
+    const { manager } = make(port);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let n = 0;
+    port.pullCallHistory = async () => {
+      n += 1;
+      if (n === 1) {
+        await gate;
+        return call("RECEIVED", "111", "20240101T100000Z");
+      }
+      return call("DIALED", "222", "20240102T100000Z");
+    };
+    await manager.setActivePhone(ADDR);
+    await waitFor(() => n === 1);
+    const refreshed = manager.refreshRecents();
+    release();
+    await refreshed;
+    await waitFor(() => manager.getSummary().status === "ready");
+    assert.deepEqual(manager.getRecents().map((r) => r.number), ["222"]);
+  });
+
   it("resolveName uses suffix matching", async () => {
     const port = new FakePhonebookPort();
     const { manager } = make(port);

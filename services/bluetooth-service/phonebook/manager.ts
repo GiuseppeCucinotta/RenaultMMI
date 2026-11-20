@@ -44,6 +44,8 @@ export interface PhonebookManagerOptions {
 
 const MAX_RECENTS = 100;
 
+type SyncMode = "auto" | "full" | "recents";
+
 function initialsOf(name: string): string {
   if (!/\p{L}/u.test(name)) return "#";
   return name
@@ -69,6 +71,8 @@ export class PhonebookManager extends EventEmitter {
   private error: string | null = null;
   private revision = 0;
   private syncTail: Promise<void> = Promise.resolve();
+  /** Resolves once the current address's cache is in memory; mutating calls wait on it. */
+  private loaded: Promise<void> = Promise.resolve();
 
   constructor(options: PhonebookManagerOptions) {
     super();
@@ -90,12 +94,19 @@ export class PhonebookManager extends EventEmitter {
       return;
     }
 
-    const cache = await this.store.load(address);
-    if (epoch !== this.epoch) return;
-    this.cache = cache;
+    // Never report the previous phone's data under the new address while loading.
+    this.cache = emptyCache();
     this.status = this.port ? "syncing" : "unsupported";
     this.publish();
-    if (this.port) void this.enqueueSync(address, epoch, false).catch(() => undefined);
+    const loaded = this.store.load(address).then((cache) => {
+      if (epoch !== this.epoch) return;
+      this.cache = cache;
+      this.publish();
+    });
+    this.loaded = loaded;
+    await loaded;
+    if (epoch !== this.epoch) return;
+    if (this.port) void this.enqueueSync(address, epoch, "auto").catch(() => undefined);
   }
 
   getSummary(): PhonebookSummary {
@@ -142,6 +153,7 @@ export class PhonebookManager extends EventEmitter {
   }
 
   async setFavorite(key: string, on: boolean): Promise<void> {
+    await this.loaded;
     const address = this.address;
     if (address === null || !this.cache.contacts.some((c) => contactKey(c) === key)) {
       throw new HttpError(404, `unknown contact "${key}"`);
@@ -157,24 +169,21 @@ export class PhonebookManager extends EventEmitter {
   }
 
   async forceSync(): Promise<void> {
+    await this.loaded;
     const address = this.address;
     if (address === null || !this.port) return;
+    const epoch = this.epoch;
     this.status = "syncing";
     this.error = null;
     this.publish(false);
-    await this.enqueueSync(address, this.epoch, true);
+    await this.enqueueSync(address, epoch, "full");
   }
 
   async refreshRecents(): Promise<void> {
+    await this.loaded;
     const address = this.address;
-    const port = this.port;
-    if (address === null || !port) return;
-    const epoch = this.epoch;
-    const recents = parseCallHistory(await port.pullCallHistory(address));
-    if (epoch !== this.epoch) return;
-    this.cache = { ...this.cache, recents };
-    this.publish();
-    await this.store.save(address, this.cache);
+    if (address === null || !this.port) return;
+    await this.enqueueSync(address, this.epoch, "recents");
   }
 
   resolveName(number: string): string | null {
@@ -190,15 +199,25 @@ export class PhonebookManager extends EventEmitter {
   }
 
   /** Background errors become `status: "error"`; `forceSync` callers still see the rejection. */
-  private enqueueSync(address: string, epoch: number, full: boolean): Promise<void> {
-    const run = this.syncTail.then(() => this.sync(address, epoch, full));
+  private enqueueSync(address: string, epoch: number, mode: SyncMode): Promise<void> {
+    const run = this.syncTail.then(() => this.sync(address, epoch, mode));
     this.syncTail = run.catch(() => undefined);
     return run;
   }
 
-  private async sync(address: string, epoch: number, full: boolean): Promise<void> {
+  private async sync(address: string, epoch: number, mode: SyncMode): Promise<void> {
     const port = this.port;
     if (!port || epoch !== this.epoch) return;
+    if (mode === "recents") {
+      // Recents only: queued with the full syncs so the last pull to start is the last to land.
+      const recents = parseCallHistory(await port.pullCallHistory(address));
+      if (epoch !== this.epoch) return;
+      this.cache = { ...this.cache, recents };
+      this.publish();
+      await this.store.save(address, this.cache);
+      return;
+    }
+    const full = mode === "full";
     try {
       const remote = await port.pullVersion(address);
       if (epoch !== this.epoch) return;
