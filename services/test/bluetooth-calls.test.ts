@@ -174,3 +174,14 @@ test("isBusy during a call and a voice session", async () => {
   telephony.simulateIncoming("1");
   assert.equal(manager.isBusy(), true);
 });
+
+test("a failing microphone port leaves muted false", async () => {
+  const { manager, telephony, audio } = await harness();
+  audio.setMicrophoneMuted = async () => {
+    throw new Error("mic busy");
+  };
+  telephony.simulateIncoming("1");
+  await manager.run({ action: "answer" });
+  await assert.rejects(manager.run({ action: "mute" }), /mic busy/);
+  assert.equal(manager.getState().muted, false);
+});

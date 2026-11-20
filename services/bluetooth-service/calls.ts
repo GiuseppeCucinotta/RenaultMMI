@@ -285,8 +285,8 @@ export class CallManager extends EventEmitter {
   }
 
   private async setMuted(muted: boolean): Promise<void> {
-    this.muted = muted;
     await this.audio.setMicrophoneMuted(muted);
+    this.muted = muted;
     this.emit("state");
   }
 
