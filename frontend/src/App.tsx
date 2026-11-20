@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
+import { AnimatePresence, motion, useReducedMotion, type Target } from "framer-motion";
 import { Navbar } from "@/components/Navbar";
 import { Background } from "@/components/Background";
 import { HomeView } from "@/components/home";
@@ -10,30 +11,57 @@ import { TripHistoryView } from "@/components/views/trip-history/TripHistoryView
 import { DebugPanel } from "@/components/debug/DebugPanel";
 import { VolumeIndicator } from "@/components/VolumeIndicator";
 import type { NavId } from "@/types/navigation";
-import { NAV_ORDER } from "@/constants/navigation";
+import {
+  getViewTransitionDirection,
+  getViewTransitionDuration,
+  getViewTransitionVariants,
+  VIEW_TRANSITION_TOKENS,
+  type ViewTransitionDirection,
+} from "@/lib/view-transitions";
 import type { CurrentPlaybackFeed, SourceFeed } from "@/types/media";
 import { DEFAULT_APPS } from "@/data/apps";
 import { DEFAULT_PLAYBACK_FEED, DEFAULT_SOURCE_FEED } from "@/data/media";
 import { useNowPlaying } from "@/hooks/useNowPlaying";
 import { useEntertainmentVolume } from "@/hooks/useEntertainmentVolume";
 
+type NavigationTarget = NavId | ((current: NavId) => NavId);
+
+interface ViewTransitionState {
+  view: NavId;
+  direction: ViewTransitionDirection | null;
+}
+
 function App() {
-  const [activeView, setActiveView] = useState<NavId>("home");
+  const [viewTransition, setViewTransition] = useState<ViewTransitionState>({
+    view: "home",
+    direction: null,
+  });
   const [isDebug, setIsDebug] = useState(window.location.hash.startsWith('#/debug'));
   const [playbackFeed, setPlaybackFeed] = useState<CurrentPlaybackFeed>(DEFAULT_PLAYBACK_FEED);
   const [sourceFeed, setSourceFeed] = useState<SourceFeed>(DEFAULT_SOURCE_FEED);
   const nowPlaying = useNowPlaying(sourceFeed.selectedSourceId, sourceFeed.sources);
   const { setActiveSource } = useEntertainmentVolume();
+  const reducedMotion = Boolean(useReducedMotion());
+  const activeView = viewTransition.view;
+  const transitionVariants = getViewTransitionVariants(reducedMotion);
+  const pageVariants = {
+    enter: (direction: ViewTransitionDirection) => transitionVariants.enter(direction) as Target,
+    center: transitionVariants.center as Target,
+    exit: (direction: ViewTransitionDirection) => transitionVariants.exit(direction) as Target,
+  };
 
-  /**
-   * The Home grid's app tiles are generic: each carries an optional `onClick`.
-   * Only the tiles this shell can actually open get one, so `AppsGrid` stays a
-   * dumb renderer and the routing knowledge lives here.
-   */
+  const navigate = useCallback((target: NavigationTarget) => {
+    setViewTransition((current) => {
+      const nextView = typeof target === "function" ? target(current.view) : target;
+      const direction = getViewTransitionDirection(current.view, nextView);
+      if (direction === null) return current;
+      return { view: nextView, direction };
+    });
+  }, []);
+
+  const openMedia = useCallback(() => navigate("media"), [navigate]);
+
   const homeApps = useMemo(() => {
-    // Each tile's id maps to the view it opens. Only tiles the shell can
-    // actually open get an `onClick`, so `AppsGrid` stays a dumb renderer and
-    // the routing knowledge lives here.
     const targets: Record<string, NavId> = {
       fuel: "trip-computer",
       "nav-history": "trip-history",
@@ -41,9 +69,9 @@ function App() {
     };
     return DEFAULT_APPS.map((app) => {
       const target = targets[app.id];
-      return target ? { ...app, onClick: () => setActiveView(target) } : app;
+      return target ? { ...app, onClick: () => navigate(target) } : app;
     });
-  }, []);
+  }, [navigate]);
 
   useEffect(() => {
     const ipc = window.ipcRenderer;
@@ -75,16 +103,6 @@ function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const handleGearScroll = useCallback((direction: "up" | "down") => {
-    setActiveView((prev) => {
-      const idx = NAV_ORDER.indexOf(prev);
-      if (direction === "down") {
-        return NAV_ORDER[(idx + 1) % NAV_ORDER.length];
-      }
-      return NAV_ORDER[(idx - 1 + NAV_ORDER.length) % NAV_ORDER.length];
-    });
-  }, []);
-
   const handleSelectSource = useCallback(
     (id: string) => {
       setSourceFeed((prev) => ({ ...prev, selectedSourceId: id }));
@@ -100,7 +118,7 @@ function App() {
   const renderView = () => {
     switch (activeView) {
       case "home":
-        return <HomeView {...nowPlaying} apps={homeApps} />;
+        return <HomeView {...nowPlaying} onOpenMedia={openMedia} apps={homeApps} />;
       case "phone":
         return <PhoneView />;
       case "media":
@@ -123,12 +141,28 @@ function App() {
   };
 
   return (
-    <div className="min-h-screen w-full flex justify-start p-10 relative">
+    <div className="h-screen min-h-0 w-full flex justify-start overflow-hidden p-10 relative">
       <Background />
-      <Navbar activeId={activeView} onNavigate={setActiveView} onGearScroll={handleGearScroll} />
-      <main className="ml-10 flex min-w-0 flex-1 flex-col">
-        <div className="flex-1 relative">
-          {renderView()}
+      <Navbar activeId={activeView} onNavigate={navigate} />
+      <main className="ml-10 flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          <AnimatePresence mode="wait" initial={false} custom={viewTransition.direction}>
+            <motion.div
+              key={activeView}
+              custom={viewTransition.direction}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              variants={pageVariants}
+              transition={{
+                duration: getViewTransitionDuration(reducedMotion),
+                ease: VIEW_TRANSITION_TOKENS.ease,
+              }}
+              className="absolute inset-0 overflow-hidden"
+            >
+              {renderView()}
+            </motion.div>
+          </AnimatePresence>
         </div>
       </main>
       <VolumeIndicator />
