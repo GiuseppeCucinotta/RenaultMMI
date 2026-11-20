@@ -30,6 +30,8 @@ let bluetoothService: ChildProcess | null = null
 let cdService: ChildProcess | null = null
 let settingsService: ChildProcess | null = null
 let tripService: ChildProcess | null = null
+const startingServices = new Set<string>()
+const restartingServices = new Set<string>()
 
 const udpProbe = createUdpProbe()
 
@@ -160,7 +162,8 @@ ipcMain.on('debug-media-source', (_event, sourceId: unknown) => {
 })
 
 function startJukeboxService() {
-  if (jukeboxService && !jukeboxService.killed) return
+  if ((jukeboxService && !jukeboxService.killed) || startingServices.has('jukebox')) return
+  startingServices.add('jukebox')
 
   const entry = path.join(SERVICES_DIST, 'jukebox', 'index.js')
   const env: NodeJS.ProcessEnv = {
@@ -173,6 +176,7 @@ function startJukeboxService() {
   }
 
   spawnService('jukebox', entry, env, (child) => {
+    startingServices.delete('jukebox')
     jukeboxService = child
   })
 }
@@ -185,7 +189,8 @@ function stopJukeboxService() {
 }
 
 function startBluetoothService() {
-  if (bluetoothService && !bluetoothService.killed) return
+  if ((bluetoothService && !bluetoothService.killed) || startingServices.has('bluetooth')) return
+  startingServices.add('bluetooth')
 
   const entry = path.join(SERVICES_DIST, 'bluetooth', 'index.js')
   const env: NodeJS.ProcessEnv = {
@@ -195,6 +200,7 @@ function startBluetoothService() {
   }
 
   spawnService('bluetooth', entry, env, (child) => {
+    startingServices.delete('bluetooth')
     bluetoothService = child
   })
 }
@@ -207,7 +213,8 @@ function stopBluetoothService() {
 }
 
 function startCdService() {
-  if (cdService && !cdService.killed) return
+  if ((cdService && !cdService.killed) || startingServices.has('cd')) return
+  startingServices.add('cd')
 
   const entry = path.join(SERVICES_DIST, 'cd', 'index.js')
   const env: NodeJS.ProcessEnv = {
@@ -220,6 +227,7 @@ function startCdService() {
   }
 
   spawnService('cd', entry, env, (child) => {
+    startingServices.delete('cd')
     cdService = child
   })
 }
@@ -232,7 +240,8 @@ function stopCdService() {
 }
 
 function startSettingsService() {
-  if (settingsService && !settingsService.killed) return
+  if ((settingsService && !settingsService.killed) || startingServices.has('settings')) return
+  startingServices.add('settings')
 
   const entry = path.join(SERVICES_DIST, 'settings', 'index.js')
   const env: NodeJS.ProcessEnv = {
@@ -245,6 +254,7 @@ function startSettingsService() {
   }
 
   spawnService('settings', entry, env, (child) => {
+    startingServices.delete('settings')
     settingsService = child
   })
 }
@@ -264,7 +274,8 @@ function stopSettingsService() {
  * packaged build.
  */
 function startTripService() {
-  if (tripService && !tripService.killed) return
+  if ((tripService && !tripService.killed) || startingServices.has('trip')) return
+  startingServices.add('trip')
 
   const entry = path.join(SERVICES_DIST, 'trip', 'index.js')
   const env: NodeJS.ProcessEnv = {
@@ -287,6 +298,7 @@ function startTripService() {
   }
 
   spawnService('trip', entry, env, (child) => {
+    startingServices.delete('trip')
     tripService = child
   })
 }
@@ -380,8 +392,11 @@ function spawnService(
 let quitting = false
 
 function restartService(name: string, child: ChildProcess | null, start: () => void) {
+  if (restartingServices.has(name)) return
   console.log(`[dev] ${name} changed — restarting the service`)
+  restartingServices.add(name)
   if (!child || child.killed) {
+    restartingServices.delete(name)
     start()
     return
   }
@@ -389,6 +404,7 @@ function restartService(name: string, child: ChildProcess | null, start: () => v
   force.unref()
   child.once('exit', () => {
     clearTimeout(force)
+    restartingServices.delete(name)
     start()
   })
   child.kill()
