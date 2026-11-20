@@ -81,7 +81,7 @@ frontend/
     udp-probe.ts            the only UDP listener (debug window only)
   src/                      React renderer
     main.tsx                renders provider stack → <App/>
-    App.tsx                 view switch + #/debug branch + hash routing
+    App.tsx                 view switch + directional route transition boundary + #/debug branch + hash routing
     components/
       home/ media-view/ views/ Navbar.tsx Background.tsx VolumeIndicator.tsx
       debug/                DebugPanel + Resources/Udp/Volume/Language/MediaFeed/About
@@ -306,12 +306,12 @@ placeholder and controls that are no-ops.
 ### 5.4 Renderer structure
 
 - **Provider stack** (`src/main.tsx`, inside `React.StrictMode`): `I18nProvider > BluetoothProvider > JukeboxProvider > CdProvider > SettingsProvider > App`.
-- **Views** (`src/App.tsx`): `home` → `HomeView`, `phone` → `PhoneView`, `media` → `MediaView`, `settings` → `SettingsView`, `trip-computer` → `TripComputerView`, `trip-history` → `TripHistoryView`. `NAV_ORDER` in `src/constants/navigation.ts` is the rotary/scroll order and deliberately stays three items: `settings` and both trip apps are full-screen views opened from a Home tile (`fuel`, `nav-history`, `settings`).
+- **Views** (`src/App.tsx`): `home` → `HomeView`, `phone` → `PhoneView`, `media` → `MediaView`, `settings` → `SettingsView`, `trip-computer` → `TripComputerView`, `trip-history` → `TripHistoryView`. `App` owns the keyed `AnimatePresence mode="wait"` route boundary, direction rules, and reduced-motion handling; `NAV_ORDER` in `src/constants/navigation.ts` is the order the Navbar renders and deliberately stays three items: `settings` and both trip apps are full-screen views opened from a Home tile (`fuel`, `nav-history`, `settings`). See `docs/app-view-transitions.md` and `frontend/test/view-transitions.test.ts`.
 - **`#/debug`**: if `window.location.hash` starts with `#/debug`, `App` renders `DebugPanel` instead of the shell. The debug window uses this; the main window can too.
 - **Phone view** (`src/components/views/PhoneView.tsx` + `src/components/phone/`): two states switched on "is a phone connected". With none it renders the connect screen (hero render + `DeviceListCard`, driven by `useBluetooth().scan/phoneAction`); with one it renders `ConnectedPhoneScreen` (connection summary + placeholder cards for contacts/messages/calls). `primary` decides who is connected. `useScanWindow` starts the inquiry while the screen is up and stops it on unmount; the pairing prompt is `PairingModal`, shown whenever `state.pairing.stage === "awaiting-confirmation"`.
 - **Media view** (`src/components/media-view/MusicApp.tsx`): branches per `sourceFeed.selectedSourceId`. Jukebox has a two-mode flow (`library` CoverFlow ↔ `player` + queue drawer); `JukeboxProvider` keeps the selected mode in RAM across screen and source changes. The queue drawer remains local. Other sources render a single player.
 - **The player view needs an album.** `inPlayer` requires `state.albumId`, so a jukebox that lost its state falls back to the library instead of rendering an empty player (no track/album/artist). `useJukebox` also keeps a recovery memory (`src/lib/lastPlayback.ts`, pure + unit-tested): returning to the Jukebox source with nothing loaded reloads the last album/track **paused** (same rule as a snapshot restore: it never starts audio). An explicit `stop()` clears that memory — that is the only case where the album must *not* come back.
-- **Hooks** (`src/hooks/`): `useJukebox` / `useBluetooth` / `useCd` / `useSettings` / `useTripComputer` / `useTripHistory` (service-or-mock state), `useNowPlaying` (home hub), `useMediaSourceAdapters`, `useEntertainmentVolume`, `useRotaryNavigation`, `useCoverFlowNavigation`, `useSettingsNavigation`.
+- **Hooks** (`src/hooks/`): `useJukebox` / `useBluetooth` / `useCd` / `useSettings` / `useTripComputer` / `useTripHistory` (service-or-mock state), `useNowPlaying` (home hub), `useMediaSourceAdapters`, `useEntertainmentVolume`, `useCoverFlowNavigation`, `useSettingsNavigation`, `useDragToScroll` (finger/pressed-button scrolling, §5.6).
 - **Bluetooth state is device-centric.** `state.devices` is the phone list and `state.media` is the *active* phone's media — the media view reads `state.media`, not a flat top-level player. See `docs/bluetooth.md`.
 - **Transport layer** (`src/services/{jukebox,bluetooth,cd,settings,trip,health}.ts`): thin `fetch` + `EventSource` wrappers; endpoint resolution falls back to the hard-coded default URL when the preload bridge is absent (`VITE_BLUETOOTH_BASE_URL` overrides it for browser dev).
 - **Mock fallback:** each data hook probes `/api/health`; when the service is unreachable it switches to `src/data/*.mock.ts` (`mode: "service" | "mock" | "loading"`). Bluetooth/CD/settings/trip re-probe every 5 s; jukebox decides once on mount. This is what keeps a plain browser (`pnpm dev`, no Electron) usable.
@@ -347,24 +347,38 @@ Two rules make "add a setting" a backend-only change; break either and the modul
   `ui/segmented.tsx` (select) are the primitives; `ui/slider.tsx` is reused.
 - **Wiring:** the Home tile (`DEFAULT_APPS` → `settings`) switches the view; `NAV_ORDER` deliberately stays
   three items. `SETTINGS_PORT` / `SETTINGS_STORE_PATH` are forwarded when main spawns the service.
-- **Input:** the Settings view uses `useSettingsNavigation`, **not** `useRotaryNavigation`. The shared hook
-  maps every arrow key to focus movement, which would fight a slider; the settings hook steps
-  `slider`/`stepper` rows and moves focus everywhere else. Do not "unify" them without solving that.
+- **Input:** touch only. A tap activates a row or a control, the controls own their own drag
+  (`ui/slider` handles the pan), and `useSettingsNavigation` is *keyboard only*: arrows step
+  `slider`/`stepper` rows through their `[data-settings-step]` button and move focus everywhere else,
+  `Escape` returns to the rail. There is no wheel or middle-click handling anywhere — do not add it
+  back, and never `preventDefault()` a gesture the user expects to scroll.
 
 ### 5.5 Media sources are pluggable
 
-1. Source ids are declared in `DEFAULT_SOURCES` (`src/data/media.ts`) — currently `bluetooth`, `cd`, `fm`, `jukebox`.
+1. Source ids are declared in `DEFAULT_SOURCES` (`src/data/media.ts`) — currently `bluetooth`, `cd`, `jukebox`. There is **no FM/radio source**: the radio was dropped, so nothing may reintroduce one.
 2. A source becomes real by adding an entry to `SOURCE_ADAPTER_FACTORIES` in **`src/hooks/useMediaSourceAdapters.ts`** implementing `MediaSourceAdapter` (`src/types/media.ts`).
 3. The home now-playing player and every other consumer pick it up automatically; unknown ids fall back to `EMPTY_ADAPTER`.
-   `fm` is the remaining placeholder (no adapter, no audio backend).
 
 ### 5.6 Entertainment volume & input
 
-- **Volume:** `EntertainmentVolumeController` in `electron/entertainment-audio.ts` is the single source of truth: range **0–30**, default **25**, default source **`bluetooth`**. It maps to `round(volume / 30 × 100)` percent and POSTs it to the **active source's** `/api/volume` only (`jukebox`, `bluetooth`, `cd` are wired; `fm` uses `NoopVolumeBackend`).
+- **Volume:** `EntertainmentVolumeController` in `electron/entertainment-audio.ts` is the single source of truth: range **0–30**, default **25**, default source **`bluetooth`**. It maps to `round(volume / 30 × 100)` percent and POSTs it to the **active source's** `/api/volume` only (all three sources are wired; an unregistered id falls through to `NoopVolumeBackend`, which touches nothing).
 - **Never touch system/master volume** — unrelated alerts (parking sensors, navigation) must keep independent levels.
 - **Source switching** (`entertainment:set-source` in `main.ts`) delegates to `EntertainmentVolumeController`, which serializes source transitions and volume requests. It suspends the outgoing service and resumes the incoming service via `POST /api/settings`, preserving RAM snapshots and keeping service processes (including Bluetooth/BlueZ) alive. Explicit playback `stop` remains destructive.
 - **A switch always commits.** Suspending the outgoing source is best effort (one attempt, errors logged); waking the incoming one is retried (4 × 250 ms) because a freshly spawned service may still be binding its port. A failure never rolls the source back: main and the renderer must agree on the active source, and a sleeping service is woken by its next mutating request. Never reintroduce a `playback: stop` on source change — that is what wiped the jukebox state (blank player) before.
-- **Rotary/keyboard input:** `useRotaryNavigation` (wheel + arrows + Enter/Space + middle-click) is attached per view. In `MediaView` it is **disabled while the jukebox source is selected** because the CoverFlow owns wheel/keys.
+- **There is no rotary encoder and no wheel input.** The car is driven by touching the screen. There is
+  no `useRotaryNavigation` any more and there must be no `wheel` / `auxclick` / middle-click handler
+  anywhere in the renderer: a wheel is a *scrolling* gesture, and the old hooks `preventDefault()`-ed it
+  to turn it into focus movement, which is what made lists (the queue drawer, the device list) impossible
+  to scroll on the target panel. Navigation is **tap**, **drag** and, as a convenience, **arrow keys /
+  Enter / Space**. The two surviving hooks are therefore keyboard-only: `useCoverFlowNavigation`
+  (CoverFlow: tap + horizontal drag + arrows) and `useSettingsNavigation` (arrows step the focused
+  `slider`/`stepper`, `Escape` returns to the rail). Adding a new "rotary-style" focus-cycling hook is
+  the regression to avoid.
+- **Touch screen first: every component must scroll with a finger.** The target is a 1920×480 capacitive panel, not a desktop, so **any** element that can overflow is finger-scrollable — and draggable with a pressed button/cursor too, since some touch stacks report only pointer events. Rules:
+  1. The scroll container carries `overflow-y-auto` + `touch-pan-y` (native panning), `cursor-grab active:cursor-grabbing`, and **no visible scrollbar**: `[scrollbar-width:none] [&::-webkit-scrollbar]:hidden`.
+  2. Wrap it in the shared `useDragToScroll` (`src/hooks/useDragToScroll.ts`) as the fallback for stacks that do not pan natively; it also swallows the click that ends a drag so rows are not activated mid-scroll. Never hand-roll a second drag-to-scroll.
+  3. Give it a real bounded height (`min-h-0` + `flex-1`/`max-h-*` up the ancestor chain) — an unconstrained flex child never overflows, so it silently becomes unscrollable.
+  4. Verify by dragging with a finger *and* with the mouse held down. A list that only responds to the wheel is broken.
 - **i18n:** `src/i18n/locales/en.ts` exports the `Messages` type; `it.ts` is typed against it, and `TranslationKey` is derived. Adding a key to `en.ts` without `it.ts` is a **type error** (`pnpm build` catches it). Use `t("...")` from `useI18n()`.
 
 ### 5.7 Tests (`pnpm test`)
@@ -383,6 +397,7 @@ Native `node:test` — no jest/vitest, no new dependency. The script is
 | `services/test/cd-suspend-resume.test.ts` | disc-id verification (same disc restores, swapped disc resets, empty drive resets) via a `ScriptedDriveMonitor` |
 | `frontend/test/last-playback.test.ts` | the renderer recovery memory: a state without an album must not erase it, position ticks must not re-allocate it |
 | `frontend/test/dev-watch.test.ts` | the dev restart watcher: bursts coalesce into one restart, filters and dispose are honoured, a failing watch does not drop the others |
+| `frontend/test/view-transitions.test.ts` | pure route direction rules and motion variants: every Home destination, return, same-route no-op, neutral app transitions, and reduced-motion crossfade |
 | `services/test/fake-bluez.ts` | `FakeBluez` / `FakeAgent`: structural doubles for `BlueZClient`/`PairingAgent` — record calls, drive `changed`/`device-connected`, raise agent prompts |
 | `services/test/bluetooth-devices.test.ts` | Class-of-Device classification, the phone-candidate filter (paired always listed, CoD/UUID rules, `showAll` escape hatch, blocked devices), capabilities, adapter snapshot |
 | `services/test/bluetooth-phone.test.ts` | `PhoneManager`: state mapping, media follows the primary phone, scan/phone/pairing actions, "last connected wins" (the previous phone is disconnected), pairing failure → error mapping, reserved calls answering 501 |
@@ -443,7 +458,8 @@ Services take injected collaborators, so no hardware is needed: `createMpv`, `dr
 - **Jukebox and CD need `mpv` on PATH**; audio CDs additionally need libcdio-paranoia. Bluetooth cover art needs BlueZ ≥ 5.79 with `bluetoothd --experimental` (adds MediaPlayer1 `ObexPort`) **and** a running `obexd`; otherwise the service stays idle and the UI shows placeholder art. Many Android phones need AVRCP 1.6 enabled in Developer Options; iOS 13+ works out of the box.
 - **`electron-builder.json5` is a placeholder** (`YourAppID` / `YourAppName`) and `pnpm build` invokes electron-builder — update it before packaging for real.
 - **No `tailwind.config.js`** — Tailwind v4 is configured CSS-first; theme tokens live in `src/styles/*.css` and `src/index.css`. `components.json` marks shadcn "new-york", icons lucide, alias `@/components/ui`.
-- **Design system:** see `DESIGN.md` (repo root — *not* `frontend/`): Chakra Petch typeface (loaded via Google Fonts in `index.html`), amber-950 background / amber-500 accent (`warm-*` tokens are used throughout components), no horizontal overflow, rotary + keyboard + touch input. `src/references/*.png` are design reference screenshots.
+- **Design system:** see `DESIGN.md` (repo root — *not* `frontend/`): Chakra Petch typeface (loaded via Google Fonts in `index.html`), amber-950 background / amber-500 accent (`warm-*` tokens are used throughout components), no horizontal overflow, touch input (tap/drag) with arrow keys as a convenience. `src/references/*.png` are design reference screenshots.
+- **Every component must be usable on a touch screen (§5.6).** A list, drawer or panel that can overflow must scroll with a finger *and* with a pressed-button drag, with no visible scrollbar: `overflow-y-auto touch-pan-y cursor-grab active:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden` plus the shared `useDragToScroll` (`src/hooks/useDragToScroll.ts`). A container also needs a real bounded height (`min-h-0` + `flex-1` up the chain) or it never overflows and the classes do nothing. Symptom of getting this wrong: the queue drawer, the device list or the trip list only moves with the rotary wheel — which no longer exists, so that is a dead gesture.
 - **Never track SSE clients with `req.on("close")`.** In modern Node that fires as soon as the *request*
   stream is drained (immediately, for a bodyless GET). The SSE hub listens on the **response** `close`
   instead; changing it back silently drops every subscriber.
@@ -510,6 +526,7 @@ Services take injected collaborators, so no hardware is needed: `createMpv`, `dr
 | `docs/can-decoder.md` | CAN decoder pipeline and threading detail |
 | `docs/music.md` | media view design (**stale** on source status) |
 | `docs/bluetooth.md` | bluetooth state model, pairing flow, AVRCP/BIP cover art, BlueZ setup |
+| `docs/app-view-transitions.md` | App-owned directional route transitions, motion tokens, clipping, reduced motion, and Home-app checklist |
 | `.dsh/specs/trip-service/spec.md` | trip backend: ports, segmentation, costing, windows, API, schema, env |
 | `.dsh/specs/trip-computer/spec.md` / `.dsh/specs/trip-history/spec.md` | the two trip apps |
 
