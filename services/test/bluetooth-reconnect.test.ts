@@ -103,3 +103,63 @@ test("untrusted or unpaired devices are never tried", async (t) => {
   assert.deepEqual(calls, []);
   assert.equal(reconnect.getState().status, "done");
 });
+
+function deferredSetup(t: import("node:test").TestContext) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bluez = new FakeBluez();
+  const calls: string[] = [];
+  bluez.connectDevice = async (path: string) => {
+    calls.push(path);
+    throw new Error("page timeout");
+  };
+  let release: (value: Record<string, number>) => void = () => undefined;
+  const gate = new Promise<Record<string, number>>((resolve) => {
+    release = resolve;
+  });
+  const reconnect = new AutoReconnect({ bluez, lastConnected: () => gate, logger: createSilentLogger() });
+  return { bluez, calls, reconnect, release };
+}
+
+test("stop() while lastConnected is unresolved means no attempt is ever made", async (t) => {
+  const { bluez, calls, reconnect, release } = deferredSetup(t);
+  bluez.addDevice(device({ path: A, ...paired }));
+  const started = reconnect.start();
+  reconnect.stop();
+  release({});
+  await started;
+  await advance(t, 60_000);
+  assert.deepEqual(calls, []);
+  assert.equal(reconnect.getState().status, "idle");
+});
+
+test("a phone that connected while lastConnected was pending ends the run as done", async (t) => {
+  const { bluez, calls, reconnect, release } = deferredSetup(t);
+  bluez.addDevice(device({ path: A, ...paired }));
+  const started = reconnect.start();
+  bluez.devices[0].connected = true;
+  release({});
+  await started;
+  await advance(t, 60_000);
+  assert.deepEqual(calls, []);
+  assert.equal(reconnect.getState().status, "done");
+});
+
+test("a quick stop then start still makes its first attempt despite a pending connect", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bluez = new FakeBluez();
+  const calls: string[] = [];
+  bluez.connectDevice = async (path: string) => {
+    calls.push(path);
+    return new Promise<void>(() => undefined); // never settles
+  };
+  const reconnect = new AutoReconnect({ bluez, lastConnected: async () => ({}), logger: createSilentLogger() });
+  bluez.addDevice(device({ path: A, ...paired }));
+  await reconnect.start();
+  await flush();
+  assert.equal(calls.length, 1);
+  reconnect.stop();
+  await reconnect.start();
+  await flush();
+  assert.equal(calls.length, 2);
+  reconnect.stop();
+});

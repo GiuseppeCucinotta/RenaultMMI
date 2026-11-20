@@ -44,6 +44,8 @@ export class AutoReconnect extends EventEmitter {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private listening = false;
+  /** Bumped by every start()/stop(); an async step that sees a change bails out. */
+  private generation = 0;
 
   constructor(options: AutoReconnectOptions) {
     super();
@@ -61,6 +63,8 @@ export class AutoReconnect extends EventEmitter {
 
   async start(): Promise<void> {
     this.stop();
+    const generation = this.generation;
+    this.pending = false;
     if (!this.listening) {
       this.listening = true;
       this.bluez.on("device-connected", () => {
@@ -75,6 +79,11 @@ export class AutoReconnect extends EventEmitter {
       this.logger.warn(`could not read last-connected times: ${errorMessage(error)}`);
       return {} as Record<string, number>;
     });
+    if (generation !== this.generation) return;
+    if (this.bluez.getDevices().some((device) => device.connected)) {
+      this.set({ status: "done", target: null });
+      return;
+    }
     const rank = (device: BluezDeviceSnapshot): number => last[device.address.toUpperCase()] ?? -1;
     this.candidates = this.bluez
       .getDevices()
@@ -92,6 +101,7 @@ export class AutoReconnect extends EventEmitter {
   }
 
   stop(): void {
+    this.generation += 1;
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
@@ -134,6 +144,7 @@ export class AutoReconnect extends EventEmitter {
   private attempt(device: BluezDeviceSnapshot): void {
     if (this.pending) return;
     this.pending = true;
+    const generation = this.generation;
     this.bluez
       .connectDevice(device.path)
       .catch((error: unknown) => {
@@ -142,7 +153,7 @@ export class AutoReconnect extends EventEmitter {
         this.logger.warn(`reconnect to ${device.alias || device.address} failed: ${errorMessage(error)}`);
       })
       .finally(() => {
-        this.pending = false;
+        if (generation === this.generation) this.pending = false;
       });
   }
 
