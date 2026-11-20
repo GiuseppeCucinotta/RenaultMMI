@@ -106,6 +106,10 @@ export class PhoneManager extends EventEmitter {
   /** The primary-phone address telephony and the phonebook last tracked. */
   private primaryAddress: string | null = null;
   private startedTick = false;
+  /** Set once start() finished: from then on BlueZ events may start the reconnect round. */
+  private running = false;
+  /** One auto-reconnect round per service start, begun on the first BlueZ availability. */
+  private reconnectStarted = false;
 
   constructor(options: PhoneManagerOptions) {
     super();
@@ -190,12 +194,9 @@ export class PhoneManager extends EventEmitter {
   async start(): Promise<void> {
     await this.bluez.connect();
     await this.artwork.start();
-    try {
-      await this.calls.start();
-    } catch (error) {
-      // A telephony failure must never stop Bluetooth (pairing, media) booting.
-      this.logger.warn(`telephony failed to start: ${String(error)}`);
-    }
+    // Not awaited: a telephony failure — or a dead session bus that never
+    // answers — must never stop or delay Bluetooth (pairing, media) booting.
+    this.calls.start().catch((error: unknown) => this.logger.warn(`telephony failed to start: ${String(error)}`));
     await this.registerAgent();
     await this.bluez.setPairable(true);
     // A phone already connected at (re)start gets its phonebook too.
@@ -207,10 +208,13 @@ export class PhoneManager extends EventEmitter {
     // property change will announce it: read the media slice once here.
     this.refreshMedia();
     this.publish();
-    this.reconnect?.start().catch((error: unknown) => this.logger.warn(`auto-reconnect failed: ${errorMessage(error)}`));
+    this.running = true;
+    this.maybeStartReconnect();
   }
 
   async stop(): Promise<void> {
+    this.running = false;
+    this.reconnectStarted = false;
     this.reconnect?.stop();
     this.media.stopTick();
     await this.agent.unregister();
@@ -396,8 +400,20 @@ export class PhoneManager extends EventEmitter {
 
   /* -------------------------------- internals ------------------------------ */
 
+  /**
+   * The auto-reconnect round needs BlueZ's paired-device list, which is empty
+   * until bluetoothd is up: it starts on the first availability (at start, or
+   * the first "changed" after it), once per service start.
+   */
+  private maybeStartReconnect(): void {
+    if (!this.reconnect || !this.running || this.reconnectStarted || !this.bluez.isAvailable()) return;
+    this.reconnectStarted = true;
+    this.reconnect.start().catch((error: unknown) => this.logger.warn(`auto-reconnect failed: ${errorMessage(error)}`));
+  }
+
   private onBluezChanged(): void {
     this.available = this.bluez.isAvailable();
+    this.maybeStartReconnect();
     this.syncPrimaryPhone();
     this.pairing.syncDeviceNames();
     if (!this.startedTick && this.bluez.isAvailable()) {

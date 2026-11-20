@@ -13,6 +13,7 @@ import { ArtworkService } from "../bluetooth-service/artwork.js";
 const buslessArtwork = (bluez: BluezPort, cacheDir: string): ArtworkService =>
   new ArtworkService(bluez, cacheDir, () => null);
 import { device, FakeAgent, FakeBluez, player } from "./fake-bluez.js";
+import { FakeTelephony } from "../bluetooth-service/telephony/fake.js";
 
 const PHONE = "/org/bluez/hci0/dev_60_06_E3_15_F2_B7";
 const OTHER = "/org/bluez/hci0/dev_40_A2_DB_B9_7F_F7";
@@ -449,4 +450,69 @@ test("health reports that prompts are unavailable when the agent is not register
   assert.equal(manager.canPrompt(), false);
   assert.equal(manager.healthDetails().pairingPrompt, false);
   await stop();
+});
+
+/* ------------------------------ boot ordering ------------------------------ */
+
+function bootHarness() {
+  const bluez = new FakeBluez();
+  bluez.available = false;
+  bluez.connect = async () => undefined; // bluetoothd is not up yet at service start
+  const fake = new FakeTelephony();
+  const manager = new PhoneManager({
+    config: {
+      port: 0,
+      artworkDir: "/tmp/renault-mmi-test-artwork",
+      showAllDevices: false,
+      phonebookDir: fs.mkdtempSync(path.join(os.tmpdir(), "phone-boot-")),
+      devTelephony: false,
+    },
+    telephony: fake,
+    phonebookPort: null,
+    logger: createSilentLogger(),
+    bluez: bluez as unknown as BluezPort,
+    agent: new FakeAgent() as unknown as AgentPort,
+    artworkFactory: buslessArtwork,
+  });
+  return { bluez, fake, manager };
+}
+
+const settle = async () => {
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+test("auto-reconnect starts on the first BlueZ availability, not on an empty list at start", async () => {
+  const { bluez, manager } = bootHarness();
+  await manager.start();
+  await settle();
+  assert.deepEqual(bluez.connectAttempts, []);
+  assert.equal(manager.getState().reconnect.status, "idle");
+
+  // bluetoothd comes up and reports the paired phone.
+  bluez.devices = [device({ path: PHONE, alias: "Test Phone", paired: true, trusted: true })];
+  bluez.available = true;
+  bluez.emit("changed");
+  await settle();
+  assert.deepEqual(bluez.connectAttempts, [PHONE]);
+  assert.equal(manager.getState().reconnect.status, "done");
+
+  // Later changes never start a second round.
+  bluez.simulateDisconnection(PHONE);
+  bluez.emit("changed");
+  await settle();
+  assert.deepEqual(bluez.connectAttempts, [PHONE]);
+  await manager.stop();
+});
+
+test("a telephony start that never settles does not hold up pairing readiness", async () => {
+  const { bluez, fake, manager } = bootHarness();
+  bluez.available = true;
+  fake.start = () => new Promise<void>(() => undefined); // a dead session bus never answers
+  const started = await Promise.race([
+    manager.start().then(() => true),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 200)),
+  ]);
+  assert.equal(started, true, "start() resolved without waiting for telephony");
+  assert.equal(bluez.pairable, true, "the car is pairable");
+  await manager.stop();
 });

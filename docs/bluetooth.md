@@ -114,7 +114,7 @@ disconnected. That keeps media and calls unambiguous without a settings screen.
 | `phonebook/pbap.ts` | `PbapClient`: PBAP over obexd (session bus). The only obexd phonebook file. |
 | `phonebook/vcard.ts`, `numbers.ts` | Pure vCard 2.1/3.0 parsing and phone-number normalisation/matching. |
 | `phonebook/sync.ts`, `store.ts`, `port.ts` | When to pull (folder versions), the per-phone JSON cache, the `PhonebookPort` seam. |
-| `reconnect.ts` | `AutoReconnect`: one reconnect round at start (last phone, then the other trusted ones). |
+| `reconnect.ts` | `AutoReconnect`: one reconnect round on the first BlueZ availability (last phone, then the other trusted phones). |
 | `volume.ts` | Applies volume to the BlueZ A2DP sink. |
 | `ports.ts` | Structural port types so the managers are testable with fakes. |
 | `config.ts` | Configuration and defaults. |
@@ -229,8 +229,9 @@ PipeWire's native HFP backend carries the SCO audio and exposes call control as
   so a gateway's calls never outlive it.
 - `calls.capabilities.hd` is true for the `msbc` / `lc3-swb` codecs.
 - A missing session bus or a PipeWire without the Telephony API leaves
-  `calls.supported: false`; a telephony start failure is logged and never stops
-  Bluetooth (pairing, music) from booting.
+  `calls.supported: false`; telephony is started without being awaited, so a
+  start failure — or a dead session bus that never answers — is logged and never
+  stops or delays Bluetooth (pairing, music) from booting.
 
 `CallManager` (`calls.ts`) sits on the port:
 
@@ -294,7 +295,11 @@ The phone may ask the user to allow contact access the first time.
 
 ## Auto-reconnect
 
-At start the service tries to reconnect a phone (`reconnect.ts`), one round only:
+Once per service start the service tries to reconnect a phone (`reconnect.ts`),
+one round only. The round begins when BlueZ is **first available** — at start if
+bluetoothd is already up, otherwise on the first `changed` after it comes up —
+because before that the paired-device list is empty. Only devices whose Class of
+Device says **phone** are candidates; a paired headset or laptop is never paged.
 
 1. The phone connected most recently (`index.json`) is retried every 5 s for 30 s.
 2. Then every other **paired and trusted** phone, most recent first, gets an

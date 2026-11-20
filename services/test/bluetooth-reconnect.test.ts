@@ -163,3 +163,20 @@ test("a quick stop then start still makes its first attempt despite a pending co
   assert.equal(calls.length, 2);
   reconnect.stop();
 });
+
+test("only phones are tried: a paired, trusted headset or computer is skipped", async (t) => {
+  const { bluez, calls, reconnect } = setup(t, {
+    "AA:AA:AA:AA:AA:AA": 300,
+    "BB:BB:BB:BB:BB:BB": 200,
+    "CC:CC:CC:CC:CC:CC": 100,
+  });
+  bluez.addDevice(device({ path: A, ...paired, classOfDevice: 0x240404 })); // audio/video: wearable headset
+  bluez.addDevice(device({ path: B, ...paired, classOfDevice: 0x5a010c })); // computer: laptop
+  bluez.addDevice(device({ path: C, ...paired })); // phone
+  await reconnect.start();
+  await flush();
+  assert.deepEqual(calls, [C]);
+  await advance(t, 60_000);
+  assert.ok(calls.every((path) => path === C));
+  reconnect.stop();
+});

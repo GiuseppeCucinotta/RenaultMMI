@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { createLogger, errorMessage, type Logger } from "../shared/logger.js";
-import type { BluezDeviceSnapshot } from "./devices.js";
+import { classifyDeviceKind, type BluezDeviceSnapshot } from "./devices.js";
 import type { BluezDevicePort, EventPort } from "./ports.js";
 
 export interface ReconnectState {
@@ -22,8 +22,8 @@ export interface AutoReconnectOptions {
 const defaultLogger = createLogger("bluetooth:reconnect");
 
 /**
- * One reconnect round at service start: the last phone gets the primary window
- * (retried every `retryEveryMs`), then every other paired + trusted phone gets
+ * One reconnect round once BlueZ is first available: the last phone gets the
+ * primary window (retried every `retryEveryMs`), then every other paired + trusted phone gets
  * one attempt plus retries within the fallback window. Ends on the first
  * `device-connected` from BlueZ, whoever caused it, or when the list runs out.
  */
@@ -87,7 +87,11 @@ export class AutoReconnect extends EventEmitter {
     const rank = (device: BluezDeviceSnapshot): number => last[device.address.toUpperCase()] ?? -1;
     this.candidates = this.bluez
       .getDevices()
-      .filter((device) => device.paired && device.trusted && !device.blocked)
+      // Paired, trusted *phones* only (design §6.6): never page a headset or a laptop.
+      .filter(
+        (device) =>
+          device.paired && device.trusted && !device.blocked && classifyDeviceKind(device.classOfDevice) === "phone",
+      )
       .sort((a, b) => rank(b) - rank(a));
     if (this.candidates.length === 0) {
       this.set({ status: "done", target: null });
