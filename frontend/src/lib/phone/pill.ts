@@ -1,4 +1,4 @@
-import type { BluetoothCalls } from "@/types/bluetooth";
+import type { BluetoothCall, BluetoothCalls } from "@/types/bluetooth";
 import type { NavId } from "@/types/navigation";
 
 export type PillVariant = "incoming" | "waiting" | "outgoing" | "active";
@@ -23,4 +23,36 @@ export function shouldPlayChime(calls: BluetoothCalls): boolean {
 
 export function isCallInProgress(calls: BluetoothCalls): boolean {
   return calls.calls.length > 0 || calls.voiceAssistant.active;
+}
+
+export interface PillCalls {
+  /** The call on the pill's main row. */
+  primary: BluetoothCall | null;
+  /** A second caller ringing while another call is up (the "waiting" variant). */
+  waiting: BluetoothCall | null;
+}
+
+const isOutgoing = (call: BluetoothCall) => call.state === "dialing" || call.state === "alerting";
+
+/** Which calls the pill shows, for the variant `callPillVariant` picks. */
+export function pillCalls(calls: BluetoothCalls): PillCalls {
+  const list = calls.calls;
+  switch (callPillVariant(calls)) {
+    case null:
+      return { primary: null, waiting: null };
+    case "incoming":
+      return { primary: list.find((call) => call.state === "incoming") ?? null, waiting: null };
+    case "outgoing":
+      return { primary: list.find(isOutgoing) ?? null, waiting: null };
+    case "active":
+    case "waiting": {
+      const inUse =
+        list.find((call) => call.id === calls.activeCallId && (call.state === "active" || isOutgoing(call))) ??
+        list.find((call) => call.state === "active") ??
+        list.find(isOutgoing) ??
+        list.find((call) => call.state === "held") ??
+        null;
+      return { primary: inUse, waiting: list.find((call) => call.state === "waiting") ?? null };
+    }
+  }
 }

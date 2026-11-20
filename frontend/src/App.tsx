@@ -10,6 +10,10 @@ import { TripComputerView } from "@/components/views/trip-computer/TripComputerV
 import { TripHistoryView } from "@/components/views/trip-history/TripHistoryView";
 import { DebugPanel } from "@/components/debug/DebugPanel";
 import { VolumeIndicator } from "@/components/VolumeIndicator";
+import { CallPill } from "@/components/phone/CallPill";
+import { CallCoordinator } from "@/components/phone/CallCoordinator";
+import { useBluetoothContext } from "@/context/bluetooth";
+import { isCallInProgress } from "@/lib/phone/pill";
 import type { NavId } from "@/types/navigation";
 import {
   getViewTransitionDirection,
@@ -41,6 +45,8 @@ function App() {
   const [sourceFeed, setSourceFeed] = useState<SourceFeed>(DEFAULT_SOURCE_FEED);
   const nowPlaying = useNowPlaying(sourceFeed.selectedSourceId, sourceFeed.sources);
   const { setActiveSource } = useEntertainmentVolume();
+  const { state: bluetoothState } = useBluetoothContext();
+  const callInProgress = isCallInProgress(bluetoothState.calls);
   const reducedMotion = Boolean(useReducedMotion());
   const activeView = viewTransition.view;
   const transitionVariants = getViewTransitionVariants(reducedMotion);
@@ -60,6 +66,7 @@ function App() {
   }, []);
 
   const openMedia = useCallback(() => navigate("media"), [navigate]);
+  const openPhone = useCallback(() => navigate("phone"), [navigate]);
 
   const homeApps = useMemo(() => {
     const targets: Record<string, NavId> = {
@@ -165,7 +172,9 @@ function App() {
           </AnimatePresence>
         </div>
       </main>
-      <VolumeIndicator />
+      <VolumeIndicator suppressed={callInProgress} />
+      <CallPill view={activeView} onOpen={openPhone} />
+      <CallCoordinator />
     </div>
   );
 }

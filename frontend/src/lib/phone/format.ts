@@ -23,3 +23,15 @@ export function formatRecentTime(at: number, now: number, locale: string): strin
   if (days === 1) return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-1, "day");
   return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }).format(at);
 }
+
+/** Avatar initials for a caller: "Mario Rossi" → "MR"; a number or no name → "#". */
+export function callerInitials(name: string | null): string {
+  if (!name || !/\p{L}/u.test(name)) return "#";
+  return name
+    .split(/\s+/)
+    .filter((word) => word !== "")
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0] ?? "")
+    .join("")
+    .toUpperCase();
+}
