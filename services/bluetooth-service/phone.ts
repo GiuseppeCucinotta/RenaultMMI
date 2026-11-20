@@ -1,11 +1,12 @@
 import { EventEmitter } from "node:events";
-import os from "node:os";
 import path from "node:path";
 import type { Logger } from "../shared/logger.js";
 import { HttpError } from "../shared/service-http.js";
 import { ArtworkService } from "./artwork.js";
 import { BlueZClient, type BluezPlayer } from "./bluez.js";
 import { CallManager, NOOP_CALL_AUDIO } from "./calls.js";
+import { FakeTelephony } from "./telephony/fake.js";
+import type { CallAudioPort, TelephonyPort } from "./telephony/port.js";
 import type { BluetoothConfig } from "./config.js";
 import { logger as defaultLogger } from "./logger.js";
 import { MediaController } from "./media.js";
@@ -44,6 +45,13 @@ export interface PhoneManagerOptions {
   /** Builds the cover-art downloader; tests pass a busless one. */
   artworkFactory?: (bluez: BluezPort, cacheDir: string) => ArtworkService;
   calls?: CallManager;
+  /**
+   * Telephony backend. `undefined` = default (the fake in dev mode, none
+   * otherwise); `null` = none. Ignored when `calls` is injected, except that
+   * it is what `getFakeTelephony()` inspects.
+   */
+  telephony?: TelephonyPort | null;
+  callAudio?: CallAudioPort;
 }
 
 /**
@@ -62,6 +70,7 @@ export class PhoneManager extends EventEmitter {
   private readonly media: MediaController;
   private readonly artwork: ArtworkService;
   private readonly calls: CallManager;
+  private readonly telephony: TelephonyPort | null;
   private readonly logger: Logger;
   private readonly showAllDevices: boolean;
 
@@ -88,12 +97,23 @@ export class PhoneManager extends EventEmitter {
       options.artwork ?? makeArtwork(this.bluez, options.config.artworkDir);
     this.media = new MediaController(this.bluez, this.artwork);
     this.pairing = new PairingManager({ bluez: this.bluez, agent: this.agent });
-    this.calls = options.calls ??
+    this.telephony =
+      options.telephony !== undefined
+        ? options.telephony
+        : options.calls
+          ? null
+          : options.config.devTelephony
+            ? new FakeTelephony()
+            : null;
+    this.calls =
+      options.calls ??
       new CallManager({
-        telephony: null,
-        audio: NOOP_CALL_AUDIO,
-        settingsPath: path.join(os.tmpdir(), "renault-mmi-call-settings.json"),
+        telephony: this.telephony,
+        audio: options.callAudio ?? NOOP_CALL_AUDIO,
+        settingsPath: path.join(options.config.phonebookDir, "call-settings.json"),
+        logger: this.logger,
       });
+    this.calls.on("state", () => this.publish());
 
     this.bluez.on("changed", () => this.onBluezChanged());
     this.bluez.on("device-connected", () => void this.onPrimaryConnected());
@@ -110,7 +130,12 @@ export class PhoneManager extends EventEmitter {
   async start(): Promise<void> {
     await this.bluez.connect();
     await this.artwork.start();
-    await this.calls.start();
+    try {
+      await this.calls.start();
+    } catch (error) {
+      // A telephony failure must never stop Bluetooth (pairing, media) booting.
+      this.logger.warn(`telephony failed to start: ${String(error)}`);
+    }
     await this.registerAgent();
     await this.bluez.setPairable(true);
     // A connectable, pairable controller is the whole point of the car: the
@@ -148,7 +173,7 @@ export class PhoneManager extends EventEmitter {
   }
 
   isBusy(): boolean {
-    return this.media.isPlaying();
+    return this.media.isPlaying() || this.calls.isBusy();
   }
 
   getState(): BluetoothState {
@@ -258,7 +283,22 @@ export class PhoneManager extends EventEmitter {
     return this.state;
   }
 
-  /** `POST /api/calls` — reserved; rejects until an HFP backend exists. */
+  /** The installed telephony when it is the in-memory fake (dev route only). */
+  getFakeTelephony(): FakeTelephony | null {
+    return this.telephony instanceof FakeTelephony ? this.telephony : null;
+  }
+
+  /** `POST /api/voice-assistant` — `activate` / `cancel` on the connected phone. */
+  async voiceAssistant(action: "activate" | "cancel"): Promise<void> {
+    if (!this.bluez.getActiveDevice()) throw new HttpError(409, "No phone is connected");
+    if (!this.calls.getState().capabilities.voiceAssistant) {
+      throw new HttpError(501, "The phone has no voice assistant");
+    }
+    await this.calls.setVoiceAssistant(action === "activate");
+    this.publish();
+  }
+
+  /** `POST /api/calls`. */
   async callAction(request: CallActionRequest): Promise<void> {
     await this.calls.run(request);
     this.publish();

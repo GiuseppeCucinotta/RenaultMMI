@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { createSilentLogger } from "../shared/logger.js";
 import { waitFor } from "./support.js";
@@ -23,7 +26,10 @@ function harness(options: { devices?: ReturnType<typeof device>[] } = {}) {
       port: 0,
       artworkDir: "/tmp/renault-mmi-test-artwork",
       showAllDevices: false,
+      phonebookDir: fs.mkdtempSync(path.join(os.tmpdir(), "phone-test-")),
+      devTelephony: false,
     },
+    telephony: null,
     logger: createSilentLogger(),
     bluez: bluez as unknown as BluezPort,
     agent: agent as unknown as AgentPort,

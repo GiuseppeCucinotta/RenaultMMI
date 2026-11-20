@@ -69,6 +69,7 @@ export interface BluetoothServiceOptions {
 export class BluetoothService extends BaseMediaService<BluetoothState> {
   private readonly manager: PhoneManager;
   private readonly artworkDir: string;
+  private readonly devTelephony: boolean;
 
   constructor(config: BluetoothConfig, options: BluetoothServiceOptions = {}) {
     super({
@@ -81,6 +82,7 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
     });
 
     this.artworkDir = config.artworkDir;
+    this.devTelephony = config.devTelephony;
     this.manager =
       options.manager ??
       new PhoneManager({ config, logger: options.logger ?? defaultLogger });
@@ -126,6 +128,8 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
       phone: (ctx) => this.handlePhone(ctx),
       pairing: (ctx) => this.handlePairing(ctx),
       calls: (ctx) => this.handleCalls(ctx),
+      "voice-assistant": (ctx) => this.handleVoiceAssistant(ctx),
+      ...(this.devTelephony ? { dev: (ctx: RouteContext) => this.handleDev(ctx) } : {}),
     };
   }
 
@@ -191,11 +195,7 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
     sendJson(ctx.res, 200, pairing);
   }
 
-  /**
-   * `POST /api/calls` — reserved for hands-free telephony. Answers 501 until
-   * an HFP backend is installed, so the renderer can feature-detect instead of
-   * discovering the gap by hitting a 404.
-   */
+  /** `POST /api/calls` — 501 while no hands-free phone is available. */
   private async handleCalls(ctx: RouteContext): Promise<void> {
     requireMethod(ctx, "POST");
     const body = await ctx.body();
@@ -203,9 +203,59 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
     if (!CALL_ACTIONS.includes(action as CallRequestAction)) {
       throw new HttpError(400, "Unknown call action");
     }
-    const number = typeof body.number === "string" ? body.number : undefined;
+    const str = (value: unknown) => (typeof value === "string" ? value : undefined);
+    const num = (value: unknown) => (typeof value === "number" ? value : undefined);
+    await this.manager.callAction({
+      action: action as CallRequestAction,
+      number: str(body.number),
+      callId: str(body.callId),
+      digits: str(body.digits),
+      volume: num(body.volume),
+      delta: num(body.delta),
+    });
+    sendJson(ctx.res, 200, this.getState());
+  }
+
+  /** `POST /api/voice-assistant` — `{ action: "activate" | "cancel" }`. */
+  private async handleVoiceAssistant(ctx: RouteContext): Promise<void> {
+    requireMethod(ctx, "POST");
+    const action = requireString((await ctx.body()).action, "action");
+    if (action !== "activate" && action !== "cancel") throw new HttpError(400, "Unknown voice assistant action");
+    await this.manager.voiceAssistant(action);
+    sendJson(ctx.res, 200, this.getState());
+  }
+
+  /** `POST /api/dev/telephony` — dev only: plays the phone's side of a call. */
+  private async handleDev(ctx: RouteContext): Promise<void> {
+    if (ctx.parts[2] !== "telephony") {
+      sendNotFound(ctx.res);
+      return;
+    }
+    requireMethod(ctx, "POST");
+    const body = await ctx.body();
+    const action = requireString(body.action, "action");
+    const fake = this.manager.getFakeTelephony();
+    if (!fake) throw new HttpError(409, "The installed telephony is not the dev fake");
     const callId = typeof body.callId === "string" ? body.callId : undefined;
-    await this.manager.callAction({ action: action as CallRequestAction, number, callId });
+    switch (action) {
+      case "incoming":
+      case "waiting":
+        fake.simulateIncoming(
+          requireString(body.number, "number"),
+          typeof body.name === "string" ? body.name : undefined,
+        );
+        break;
+      case "remote-answer":
+      case "remote-hangup": {
+        const id = callId ?? fake.calls()[0]?.id;
+        if (!id) throw new HttpError(409, "No call");
+        if (action === "remote-answer") fake.remoteAnswer(id);
+        else fake.remoteHangup(id);
+        break;
+      }
+      default:
+        throw new HttpError(400, "Unknown dev telephony action");
+    }
     sendJson(ctx.res, 200, this.getState());
   }
 
