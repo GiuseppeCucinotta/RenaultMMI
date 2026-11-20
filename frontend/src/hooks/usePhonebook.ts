@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBluetoothContext } from "@/context/bluetooth";
 import { createLatestGate } from "@/lib/phone/latest-gate";
-import { MOCK_CONTACTS, mockRecents } from "@/data/phone.mock";
+import { phonebookListsForMode } from "@/lib/phone/phonebook-mode";
 import {
   fetchContacts,
   fetchRecents,
@@ -60,11 +60,15 @@ export function usePhonebook(): UsePhonebookResult {
     }
   }, []);
 
+  // Every mode change starts from that mode's lists: demo data in mock mode,
+  // empty otherwise (the service load below refills them). A load still in
+  // flight from the previous mode is dropped.
   useEffect(() => {
-    if (mode === "mock") {
-      setContacts(MOCK_CONTACTS);
-      setRecents(mockRecents(Date.now()));
-    }
+    gateRef.current.invalidate();
+    const lists = phonebookListsForMode(mode, Date.now());
+    setContacts(lists.contacts);
+    setRecents(lists.recents);
+    setFetchError(null);
   }, [mode]);
 
   useEffect(() => {

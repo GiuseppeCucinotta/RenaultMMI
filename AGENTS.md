@@ -473,6 +473,7 @@ Native `node:test` — no jest/vitest, no new dependency. The script is
 | `frontend/test/call-pill.test.ts` | which calls the pill shows, caller initials, the chime schedule |
 | `frontend/test/phone-app.test.ts` | contact sections, the in-call focus rule, `callInUse` |
 | `frontend/test/bluetooth-action.test.ts` | `runBluetoothAction` (unresolved endpoint → error, origin tagging) and `pillActionError` (only call errors without a device row, only while the pill is up) |
+| `frontend/test/phonebook-mode.test.ts` | `usePhonebook`'s per-mode starting lists: demo contacts in mock mode only, cleared when leaving it |
 | `frontend/test/bluetooth-mode.test.ts` | the bluetooth hook's probe → mode transition (mock fallback while still loading) |
 
 Services take injected collaborators, so no hardware is needed: `createMpv`, `drive`, `identifyDisc`,
