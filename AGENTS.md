@@ -46,7 +46,14 @@ services/                   Node backends — built to services/dist, spawned by
     phone.ts                PhoneManager: state + primary-phone policy (the deep module)
     bluez.ts agent.ts       D-Bus client / Agent1 pairing prompts
     pairing.ts devices.ts   pairing state machine / CoD classification + filter
-    media.ts calls.ts       active-phone AVRCP read model / reserved HFP seam
+    media.ts calls.ts       active-phone AVRCP read model / CallManager (calls, call volume, mute)
+    telephony/              port.ts (TelephonyPort) · model.ts (pure action rules, also imported by
+                            the renderer's mock) · pipewire.ts (org.pipewire.Telephony, session bus)
+                            · pw-audio.ts (local mic mute via pw-dump/wpctl) · fake.ts (dev/tests)
+    phonebook/              port.ts · pbap.ts (obexd PBAP, session bus) · vcard.ts numbers.ts (pure
+                            parsing) · sync.ts (version check) · store.ts (per-phone JSON cache)
+                            · manager.ts (contacts, recents, favorites)
+    reconnect.ts            start-up auto-reconnect to the last phone, then the other trusted ones
     artwork.ts volume.ts ports.ts
   cd-service/               standalone Node service :4300 — optical drive + mpv
     service.ts              CdService extends BaseMediaService (drive orchestration)
@@ -83,7 +90,9 @@ frontend/
     main.tsx                renders provider stack → <App/>
     App.tsx                 view switch + directional route transition boundary + #/debug branch + hash routing
     components/
-      home/ media-view/ views/ Navbar.tsx Background.tsx VolumeIndicator.tsx
+      home/ media-view/ views/ Navbar.tsx Background.tsx VolumeIndicator.tsx OsdVolumeBar.tsx
+      phone/                CallPill + CallCoordinator (global, in App) · ContactAvatar · DialPad
+      views/phone/          phone app: PhoneHome columns, InCallScreen, overlays, connect screen
       debug/                DebugPanel + Resources/Udp/Volume/Language/MediaFeed/About
       settings/             SettingsView + category rail + field controls
       ui/                   shadcn primitives (button, card, slider, tabs, switch, segmented)
@@ -175,6 +184,8 @@ React 18 + Electron 40 + Vite 7 + Tailwind v4 + shadcn/ui + framer-motion. TypeS
 | --- | --- | --- |
 | `jukebox:get-endpoint` / `bluetooth:get-endpoint` / `cd:get-endpoint` / `settings:get-endpoint` / `trip:get-endpoint` | invoke | `{ baseUrl }` for each service |
 | `entertainment:get-state` / `:set-volume` / `:set-source` | invoke | volume + active source |
+| `entertainment:set-interrupted` | invoke | `{ active }` — a call started/ended: pause/resume the music (§5.6) |
+| `entertainment:step-volume` | invoke | `{ delta }` — a volume step, routed to the call or the entertainment volume (§5.6) |
 | `entertainment:state-changed` | main → renderer | volume/source broadcast to both windows |
 | `get-app-info` | invoke | name/version for the debug About panel |
 | `udp-packet` | main → renderer | UDP hex frames → debug UDP panel |
@@ -182,7 +193,7 @@ React 18 + Electron 40 + Vite 7 + Tailwind v4 + shadcn/ui + framer-motion. TypeS
 | `main-process-message` | main → renderer | logged in `src/main.tsx` |
 | `debug-log`, `debug-channels`, `test-message` | renderer → main | wired in preload; not driven by main |
 
-`window.entertainmentAudio`, `window.jukebox`, `window.bluetooth`, `window.cd`, `window.settings`, `window.trip`, `window.debugAPI`, `window.ipcRenderer` are the renderer-facing globals (`electron/preload.ts`). `window.debugAPI.getSystemInfo/getEnvVars` are computed **in preload**, not over IPC.
+`window.entertainmentAudio` (incl. `setInterrupted(active)` / `stepVolume(delta)`), `window.jukebox`, `window.bluetooth`, `window.cd`, `window.settings`, `window.trip`, `window.debugAPI`, `window.ipcRenderer` are the renderer-facing globals (`electron/preload.ts`). `window.debugAPI.getSystemInfo/getEnvVars` are computed **in preload**, not over IPC.
 
 ### 5.2 vite.config.ts — the entry trap
 
@@ -217,7 +228,7 @@ the renderer reaches them through `window.<name>.getEndpoint()` + `src/services/
 | Service | Dir | Port (env) | External deps | Notes |
 | --- | --- | --- | --- | --- |
 | Jukebox | `services/jukebox-service/` | 4100 (`JUKEBOX_PORT`) | **mpv** via `node-mpv` | scan: `fast-glob` + `music-metadata` + `p-limit` |
-| Bluetooth | `services/bluetooth-service/` | 4200 (`BLUETOOTH_PORT`) | BlueZ ≥ 5.79 `--experimental` + `obexd` | `dbus-next`; discovery + pairing agent + A2DP/AVRCP, audio is system-side |
+| Bluetooth | `services/bluetooth-service/` | 4200 (`BLUETOOTH_PORT`) | BlueZ ≥ 5.79 `--experimental` + `obexd`; PipeWire ≥ 1.4 (telephony) | `dbus-next`; discovery + pairing agent + A2DP/AVRCP, HFP calls, PBAP contacts, auto-reconnect; audio is system-side |
 | CD | `services/cd-service/` | 4300 (`CD_PORT`) | **mpv** (`cdda://`, libcdio-paranoia); udisks2 for data discs | drive detection is udev-event driven |
 | Settings | `services/settings-service/` | 4400 (`SETTINGS_PORT`) | none | schema registry + JSON store only; owns no hardware, so it is always safe to suspend |
 | Trip | `services/trip-service/` | 4500 (`TRIP_PORT`) | none (SQLite via the **`node:sqlite` builtin**) | trip segmentation, fuel/cost, trajectory decimation; the only service with a persistent database. No CAN or GPS adapter exists yet — samples arrive through ports, and a dev-only simulator feeds them |
@@ -243,7 +254,7 @@ the renderer reaches them through `window.<name>.getEndpoint()` + `src/services/
 | `POST /api/scan` | — | ✓ (`start`/`stop`/`refresh` — inquiry + discoverability) | — | — |
 | `POST /api/phone` | — | ✓ (`connect`/`disconnect`/`forget`/`trust`/`untrust`) | — | — |
 | `POST /api/pairing` | — | ✓ (`pair`/`confirm`/`reject`/`cancel`/`submit`) | — | — |
-| `POST /api/calls` | — | ✓ reserved — answers **501** until an HFP backend exists | — | — |
+| `POST /api/calls`, `/api/voice-assistant`, `/api/contacts`, `/api/recents`, `/api/favorites` | — | ✓ see *Bluetooth-specific routes* | — | — |
 | `GET /api/artwork/:id` | ✓ `:albumId` | ✓ `:name.jpg` | — | — |
 | `GET /api/categories` | — | — | — | ✓ schema only (no values) |
 | `GET /api/values` | — | — | — | ✓ every category's values |
@@ -265,6 +276,25 @@ the renderer reaches them through `window.<name>.getEndpoint()` + `src/services/
 | `GET /api/status` | Ingest liveness: last sample, counters, active trip/stage, simulation flag |
 | `POST /api/dev/simulation` | **dev only** (`TRIP_DEV`/`TRIP_DEV_SIMULATE`) — `start`/`stop`/`seed`; 404 otherwise |
 
+**Bluetooth-specific routes** (telephony + phonebook, `services/bluetooth-service/service.ts`). Every
+`POST` answers the full state unless noted; call ids are D-Bus object paths, so they only ever travel in
+a JSON body, never in a URL.
+
+| Path | Notes |
+| --- | --- |
+| `POST /api/calls` | `{ action, callId?, number?, digits?, volume?, delta? }`. `answer`/`reject`/`hangup`/`hold-and-answer`/`release-and-answer`/`swap`/`merge`/`dtmf` (`digits` `[0-9*#]`) act on `callId` (default: the ringing call for the answer family, else the active one) and must be in that call's `actions` (409 otherwise, 404 for an unknown `callId`); `hold`/`resume` alias `swap`; `dial` (`number`, spaces stripped, `[0-9+*#]`; 409 when `canDial` is false); `mute`/`unmute` (local microphone, 409 without a call); `volume` (absolute `volume` 0–30 or a `delta`, persisted, sent to the phone as `round(v / 30 × 15)`). **501** while no hands-free phone is available |
+| `POST /api/voice-assistant` | `{ action: "activate" \| "cancel" }` — HFP `BVRA`; 409 without a connected phone, **501** when the capability is missing (always, on PipeWire today) |
+| `GET /api/contacts` / `POST /api/contacts/sync` | `{ revision, contacts }` of the primary phone / force a full PBAP pull (answers `state.phonebook`; 502 when the pull fails) |
+| `GET /api/recents` | `{ revision, recents }`, newest first, capped at 100 |
+| `POST /api/favorites` | `{ action: "add" \| "remove", contactKey }` — stored per phone in the cache; unknown key → 404; answers `state.phonebook` |
+| `POST /api/dev/telephony` | **dev only** (`BLUETOOTH_DEV_TELEPHONY=1`, 404 otherwise): `{ action: "incoming" \| "waiting", number, name? }` or `{ action: "remote-answer" \| "remote-hangup", callId? }` (default: the first call) — plays the phone's side against the fake telephony |
+
+The bluetooth state gains three slices: `calls` (`supported`, `capabilities`, `calls[]` each with its
+allowed `actions`, `activeCallId`, `canDial`, `muted`, `inBandRing`, `volume`, `voiceAssistant`),
+`phonebook` (a summary only — `status`, `contacts`, `revision`, `error`; the renderer refetches the
+lists when `revision` changes) and `reconnect` (`status`, `target` while auto-reconnect searches). The
+renderer never works out call rules: buttons come from each call's `actions`.
+
 **The Settings service deliberately does not overload `/api/settings`.** That route is taken by the base
 class for process lifecycle; user-facing settings live under `/api/values/*`, which is what keeps the two
 concerns from colliding. Its `PATCH` auto-resumes a suspended service like any other mutating request.
@@ -278,12 +308,12 @@ writes an error body itself. Unknown route → 404, wrong method → 405, invali
 | | `onSuspend()` | `onResume()` |
 | --- | --- | --- |
 | Jukebox | snapshot `{albumId, trackIndex, positionSeconds, wasPlaying}`, kill mpv | relaunch mpv, reload album, `jump` + `seek`, and **stay paused** |
-| Bluetooth | stop the inquiry + AVRCP **pause** + stop the position tick; **BlueZ, the device list and the pairing agent stay live** (pairing and future calls) | restart the tick, AVRCP play if it was playing |
+| Bluetooth | stop the inquiry + AVRCP **pause** + stop the position tick; **BlueZ, the device list, the pairing agent, telephony and the phonebook stay live** — suspend never stops a call or an incoming ring | restart the tick, AVRCP play if it was playing |
 | CD | snapshot `{discId, trackIndex, positionSeconds, wasPlaying}`, kill mpv | re-identify the physical disc: same id → reload + seek back; different or empty → reset and load what is there now |
 | Trip | stop ingestion (sources + dev simulator) only; the SQLite handle and the **open trip stay open** | restart ingestion; the same stage continues instead of a new trip starting |
 
 - Auto-suspend fires after `idleTimeoutMs` only when **no SSE client is attached and `isBusy()` is false**
-  (playing audio blocks it).
+  (playing audio blocks it; on bluetooth so does any call or an active voice-assistant session).
 - `GET /api/health` and `/api/state` are **not** activity and never wake a service — the renderer polls
   health every 5 s, so counting it would keep everything awake forever.
 - Any **mutating** request auto-resumes first: a "play" press on a sleeping source just works. A new SSE
@@ -308,13 +338,21 @@ placeholder and controls that are no-ops.
 - **Provider stack** (`src/main.tsx`, inside `React.StrictMode`): `I18nProvider > BluetoothProvider > JukeboxProvider > CdProvider > SettingsProvider > App`.
 - **Views** (`src/App.tsx`): `home` → `HomeView`, `phone` → `PhoneView`, `media` → `MediaView`, `settings` → `SettingsView`, `trip-computer` → `TripComputerView`, `trip-history` → `TripHistoryView`. `App` owns the keyed `AnimatePresence mode="wait"` route boundary, direction rules, and reduced-motion handling; `NAV_ORDER` in `src/constants/navigation.ts` is the order the Navbar renders and deliberately stays three items: `settings` and both trip apps are full-screen views opened from a Home tile (`fuel`, `nav-history`, `settings`). See `docs/app-view-transitions.md` and `frontend/test/view-transitions.test.ts`.
 - **`#/debug`**: if `window.location.hash` starts with `#/debug`, `App` renders `DebugPanel` instead of the shell. The debug window uses this; the main window can too.
-- **Phone view** (`src/components/views/PhoneView.tsx` + `src/components/phone/`): two states switched on "is a phone connected". With none it renders the connect screen (hero render + `DeviceListCard`, driven by `useBluetooth().scan/phoneAction`); with one it renders `ConnectedPhoneScreen` (connection summary + placeholder cards for contacts/messages/calls). `primary` decides who is connected. `useScanWindow` starts the inquiry while the screen is up and stops it on unmount; the pairing prompt is `PairingModal`, shown whenever `state.pairing.stage === "awaiting-confirmation"`.
+- **Phone view** (`src/components/views/PhoneView.tsx` + `src/components/views/phone/`), three states (design `.dsh/specs/phone-app/design.md` §7.3):
+  1. *No phone connected* → the connect screen (hero render + `DeviceListCard`, driven by `useBluetooth().scan/phoneAction`, plus "Looking for <phone>…" from `state.reconnect`). `useScanWindow` starts the inquiry while the screen is up and stops it on unmount; the pairing prompt is `PairingModal`, shown whenever `state.pairing.stage === "awaiting-confirmation"`.
+  2. *Connected, no call* → `PhoneHome`: **columns side by side, no in-app menu** — Favorites | Recents | Contacts | Status (`StatusColumn`: phone, battery, Devices overlay, Keypad). Search widens Contacts over Recents with the on-screen `ui/virtual-keyboard`; `KeypadOverlay` slides over Recents + Contacts; `ContactDetail` picks a number and toggles the favourite.
+  3. *Any call exists* → `InCallScreen` replaces the main screen: call list left, the focused call + `CallControls` centre, call volume + the red End (bound to the call *in use*, `callInUse`) right.
+  `primary` decides who is connected. Every failed action surfaces as an inline notice; `dial` returns `false` when refused so the keypad keeps the number.
+- **Calls are global, not part of the phone view.** `App` mounts `CallPill` (`src/components/phone/`) where `VolumeIndicator` sits — the two are merged: while a call is up the volume pill never shows and a call-volume step flashes a "Call" bar inside the pill. The pill is hidden while the phone view is active (`shouldShowCallPill`). `CallCoordinator` (renders nothing, main window only) tells Electron main a call is in progress (`setInterrupted`, §5.6) and plays the fallback ring (`lib/phone/chime.ts`, Web Audio, only on a running `AudioContext`) while ringing without `inBandRing`.
+- **Home phone indicator:** `CarStatus` shows lucide `Smartphone` + the primary phone's name bottom-right of the car card, **only** in `service` mode with a `primary && connected` device — never from mock data.
 - **Media view** (`src/components/media-view/MusicApp.tsx`): branches per `sourceFeed.selectedSourceId`. Jukebox has a two-mode flow (`library` CoverFlow ↔ `player` + queue drawer); `JukeboxProvider` keeps the selected mode in RAM across screen and source changes. The queue drawer remains local. Other sources render a single player.
 - **The player view needs an album.** `inPlayer` requires `state.albumId`, so a jukebox that lost its state falls back to the library instead of rendering an empty player (no track/album/artist). `useJukebox` also keeps a recovery memory (`src/lib/lastPlayback.ts`, pure + unit-tested): returning to the Jukebox source with nothing loaded reloads the last album/track **paused** (same rule as a snapshot restore: it never starts audio). An explicit `stop()` clears that memory — that is the only case where the album must *not* come back.
-- **Hooks** (`src/hooks/`): `useJukebox` / `useBluetooth` / `useCd` / `useSettings` / `useTripComputer` / `useTripHistory` (service-or-mock state), `useNowPlaying` (home hub), `useMediaSourceAdapters`, `useEntertainmentVolume`, `useCoverFlowNavigation`, `useSettingsNavigation`, `useDragToScroll` (finger/pressed-button scrolling, §5.6).
+- **Hooks** (`src/hooks/`): `useJukebox` / `useBluetooth` / `useCd` / `useSettings` / `useTripComputer` / `useTripHistory` (service-or-mock state), `usePhonebook` (the primary phone's contacts/recents/favourites, refetched when `state.phonebook.revision` changes, latest-wins via `lib/phone/latest-gate.ts`), `useNow` (a ticking wall clock for call timers and relative times), `useNowPlaying` (home hub), `useMediaSourceAdapters`, `useEntertainmentVolume`, `useCoverFlowNavigation`, `useSettingsNavigation`, `useDragToScroll` (finger/pressed-button scrolling, §5.6).
 - **Bluetooth state is device-centric.** `state.devices` is the phone list and `state.media` is the *active* phone's media — the media view reads `state.media`, not a flat top-level player. See `docs/bluetooth.md`.
+- **Phone logic is pure and lives in `src/lib/phone/`** (unit-tested): `pill.ts` (pill variant/visibility, `callInUse`, `isCallInProgress`, `shouldPlayChime`), `search.ts` (accent-insensitive contact search, unique number match), `format.ts`, `chime.ts`, `latest-gate.ts`, `arrow-focus.ts` and `mock-calls.ts` — the browser-mode call reducer. **`mock-calls.ts` imports the service's pure `services/bluetooth-service/telephony/model.ts` by relative path** (`allowedActions` / `canDial` / `pickActiveCallId`), so the action rule table has one home; that module must stay free of Node imports or the renderer build breaks.
 - **Transport layer** (`src/services/{jukebox,bluetooth,cd,settings,trip,health}.ts`): thin `fetch` + `EventSource` wrappers; endpoint resolution falls back to the hard-coded default URL when the preload bridge is absent (`VITE_BLUETOOTH_BASE_URL` overrides it for browser dev).
-- **Mock fallback:** each data hook probes `/api/health`; when the service is unreachable it switches to `src/data/*.mock.ts` (`mode: "service" | "mock" | "loading"`). Bluetooth/CD/settings/trip re-probe every 5 s; jukebox decides once on mount. This is what keeps a plain browser (`pnpm dev`, no Electron) usable.
+- **Mock fallback:** each data hook probes `/api/health`; when the service is unreachable it switches to `src/data/*.mock.ts` (`mode: "service" | "mock" | "loading"`). Bluetooth/CD/settings/trip re-probe every 5 s; jukebox decides once on mount. This is what keeps a plain browser (`pnpm dev`, no Electron) usable. Bluetooth's transition is the pure `bluetoothProbeOutcome` (`src/lib/bluetooth-mode.ts`): a failed probe while still `loading` falls back to mock too. The bluetooth mock is an idle phone unless `VITE_BLUETOOTH_DEMO=1`; its calls run through `reduceMockCalls`, and the phone's side (ring, remote answer, remote hang-up) comes from the mock-only `simulateIncomingCall` / `simulateRemoteAnswer` / `simulateRemoteHangup` on the hook.
+- **Debug "Phone" panel** (`src/components/debug/PhonePanel.tsx`): the virtual steering button (`activateVoiceAssistant`, result shown inline) plus simulate incoming / waiting / remote answer / remote hang-up. In `service` mode it drives `POST /api/dev/telephony` (a 404 shows the `BLUETOOTH_DEV_TELEPHONY=1` hint) and the main window sees the call over SSE; in mock mode it drives the mock helpers of its own window.
 
 ### 5.4.1 Settings app (the adaptive-layout deep module)
 
@@ -363,6 +401,8 @@ Two rules make "add a setting" a backend-only change; break either and the modul
 
 - **Volume:** `EntertainmentVolumeController` in `electron/entertainment-audio.ts` is the single source of truth: range **0–30**, default **25**, default source **`bluetooth`**. It maps to `round(volume / 30 × 100)` percent and POSTs it to the **active source's** `/api/volume` only (all three sources are wired; an unregistered id falls through to `NoopVolumeBackend`, which touches nothing).
 - **Never touch system/master volume** — unrelated alerts (parking sensors, navigation) must keep independent levels.
+- **Music is interrupted during calls.** `CallCoordinator` calls `setInterrupted(true|false)` whenever "a call or a voice-assistant session is in progress" changes. `EntertainmentVolumeController.setInterrupted` pauses the active source if it is playing and resumes it afterwards **only** if it paused it and the source is still the active one. **The `bluetooth` source is never paused or resumed by the car** — the phone itself switches its media off for a call.
+- **Volume-step routing:** `stepVolume(delta)` (what `useEntertainmentVolume().adjustVolume` sends) goes to the **call volume** (`POST /api/calls {action:"volume", delta}`, 0–30, default 20) while interrupted, and to the entertainment volume otherwise. One rule, decided in main, so a steering-wheel adapter gets it for free.
 - **Source switching** (`entertainment:set-source` in `main.ts`) delegates to `EntertainmentVolumeController`, which serializes source transitions and volume requests. It suspends the outgoing service and resumes the incoming service via `POST /api/settings`, preserving RAM snapshots and keeping service processes (including Bluetooth/BlueZ) alive. Explicit playback `stop` remains destructive.
 - **A switch always commits.** Suspending the outgoing source is best effort (one attempt, errors logged); waking the incoming one is retried (4 × 250 ms) because a freshly spawned service may still be binding its port. A failure never rolls the source back: main and the renderer must agree on the active source, and a sleeping service is woken by its next mutating request. Never reintroduce a `playback: stop` on source change — that is what wiped the jukebox state (blank player) before.
 - **There is no rotary encoder and no wheel input.** The car is driven by touching the screen. There is
@@ -400,7 +440,7 @@ Native `node:test` — no jest/vitest, no new dependency. The script is
 | `frontend/test/view-transitions.test.ts` | pure route direction rules and motion variants: every Home destination, return, same-route no-op, neutral app transitions, and reduced-motion crossfade |
 | `services/test/fake-bluez.ts` | `FakeBluez` / `FakeAgent`: structural doubles for `BlueZClient`/`PairingAgent` — record calls, drive `changed`/`device-connected`, raise agent prompts |
 | `services/test/bluetooth-devices.test.ts` | Class-of-Device classification, the phone-candidate filter (paired always listed, CoD/UUID rules, `showAll` escape hatch, blocked devices), capabilities, adapter snapshot |
-| `services/test/bluetooth-phone.test.ts` | `PhoneManager`: state mapping, media follows the primary phone, scan/phone/pairing actions, "last connected wins" (the previous phone is disconnected), pairing failure → error mapping, reserved calls answering 501 |
+| `services/test/bluetooth-phone.test.ts` | `PhoneManager`: state mapping, media follows the primary phone, scan/phone/pairing actions, "last connected wins" (the previous phone is disconnected), pairing failure → error mapping, calls answering 501 with no telephony |
 | `frontend/test/settings-layout.test.ts` | the pure planner: rail order + active fallback, `showWhen` semantics, hidden/empty groups, i18n key fallback, input immutability, and the adaptation proof (a synthetic category renders completely with no `.tsx` change) |
 | `services/test/settings-service.test.ts` | registry rejection (duplicates, bad ranges, **cross-category `showWhen`**), the full PATCH validation matrix, partial merge, hidden-but-writable, reset, restart persistence, auto-resume on PATCH, the injected sixth fixture category |
 | `services/test/settings-store.test.ts` | round-trip, per-category corruption isolation, malformed file → all defaults, removed-field drop, re-normalisation on load, atomic write (no `*.tmp`), serialised concurrent writes |
@@ -416,10 +456,26 @@ Native `node:test` — no jest/vitest, no new dependency. The script is
 | `services/test/settings-trip-category.test.ts` | pins the `trip` settings **field ids**, which the trip service reads by name over HTTP |
 | `frontend/test/trip-view.test.ts` | the renderer's own logic: wording a delta, arrow decisions, date/duration formatting |
 | `frontend/test/trip-service-integration.test.ts` | the renderer's real client against a real trip service: cards, graph, road-trip legs, map payload, merge/split |
+| `services/test/telephony-model.test.ts` | the pure call rule table: allowed actions per state, capability gating, `canDial`, `pickActiveCallId` |
+| `services/test/bluetooth-calls.test.ts` | `CallManager` over `FakeTelephony`: 501 without telephony, 404/409 mapping, dial/DTMF validation, persisted volume (re-sent to a phone that appears later), local mute and its reset, `inBandRing`, `isBusy` |
+| `services/test/bluetooth-calls-http.test.ts` | `/api/calls` and `/api/voice-assistant` over HTTP, the dev route gating, no auto-suspend during a call, a telephony start failure not blocking Bluetooth |
+| `services/test/telephony-pipewire.test.ts` | the PipeWire adapter against a scripted `TelephonyBus`: gateway tracking per primary phone, codecs, Call1 mapping, verbs, no-bus/failure paths; `PipewireCallAudio` picking the HFP node with a stubbed `pw-dump`/`wpctl` |
+| `services/test/phonebook-parse.test.ts` | vCard 2.1/3.0 parsing (folds, quoted-printable, name fallbacks, call history) and phone-number normalisation/matching |
+| `services/test/phonebook-manager.test.ts` | `shouldPullContacts`, cache-first publishing, versioned sync, favourites, recents cap, phone-switch races, `PhonebookStore` atomic writes |
+| `services/test/phonebook-pbap.test.ts` | `PbapClient` against a fake obexd: one session per pull and its cleanup, folder versions, failures, timeouts |
+| `services/test/bluetooth-phonebook-http.test.ts` | contacts/recents/favorites/sync routes, naming an incoming call from the phonebook, recents refresh after a call |
+| `services/test/bluetooth-reconnect.test.ts` | `AutoReconnect`: last phone first, then recency fallback, stop on any connection, one round only, stop-during-start races |
+| `frontend/test/entertainment-interruption.test.ts` | `setInterrupted` pause/resume rules (bluetooth never touched, switched source not resumed) and `stepVolume` routing |
+| `frontend/test/phone-logic.test.ts` | contact search, pill visibility/variants, chime rule, formatting, the mock call reducer (incl. remote answer/hang-up), the latest-wins gate |
+| `frontend/test/call-pill.test.ts` | which calls the pill shows, caller initials, the chime schedule |
+| `frontend/test/phone-app.test.ts` | contact sections, the in-call focus rule, `callInUse` |
+| `frontend/test/bluetooth-mode.test.ts` | the bluetooth hook's probe → mode transition (mock fallback while still loading) |
 
 Services take injected collaborators, so no hardware is needed: `createMpv`, `drive`, `identifyDisc`,
 `settings`, `installProcessHandlers: false`, `logger: createSilentLogger()`. Tests bind port `0`
-(ephemeral), never a fixed port.
+(ephemeral), never a fixed port. **No test may open a real D-Bus**: every `PhoneManager` built in a test
+passes `telephony: null` (or a fake), `phonebookPort: null` and `autoReconnect: false` — the defaults
+open the session bus (PipeWire, obexd) or start reconnect timers, and would hang `pnpm test`.
 
 ---
 
@@ -433,6 +489,9 @@ Services take injected collaborators, so no hardware is needed: `createMpv`, `dr
 | `BLUETOOTH_PORT` | `4200` | `electron/main.ts`, `services/bluetooth-service/config.ts` |
 | `BLUETOOTH_ARTWORK_DIR` | `$TMPDIR/renault-mmi-artwork` | AVRCP/BIP cover-art cache |
 | `BLUETOOTH_SHOW_ALL_DEVICES` | unset | `1` = list computers/headsets too (phone hiding its class) |
+| `BLUETOOTH_PHONEBOOK_DIR` | `~/.config/renault-mmi/phonebook/` | per-phone contacts/recents/favourites cache, `index.json` (last connection per phone, used by auto-reconnect) and `call-settings.json` (call volume) |
+| `BLUETOOTH_DEV_TELEPHONY` | unset | `1` = fake telephony instead of PipeWire + mounts `POST /api/dev/telephony` |
+| `VITE_BLUETOOTH_DEMO` | unset | renderer only: `1` = the bluetooth mock shows a connected demo phone instead of an idle one |
 | `VITE_BLUETOOTH_BASE_URL` | unset | renderer only: point browser dev at another bluetooth service or a fake |
 | `CD_PORT` | `4300` | `electron/main.ts`, `services/cd-service/config.ts` |
 | `CD_DEVICE` | auto-detect `/dev/sr*` | accepts `sr0` or `/dev/sr0` |
@@ -491,6 +550,11 @@ Services take injected collaborators, so no hardware is needed: `createMpv`, `dr
 - **Trip money is derived at read time, never stored per trip.** A litre costs whatever price was in force when it burned, so a corrected price re-costs history. Storing a per-trip cost would leave stale totals behind after a price correction, which is why there is no `fuel_cost` column on `trip_stages`.
 - **A trip only ends on the next ignition.** A car parked for the night keeps an open trip until it drives again (appending a leg) or the service restarts and boot recovery closes it. Do not "simplify" this by finalizing on the dwell timeout — that is exactly what turns a road trip into two trips.
 - **`EventSource` is not a global in the service runtime.** Not in Node, and not in the Node Electron runs for spawned children. The trip service polls the settings service instead; do not reach for a stream there without checking `typeof EventSource` first.
+- **Phone telephony lives on the *session* bus, BlueZ on the *system* bus.** Calls go through PipeWire's `org.pipewire.Telephony` (`telephony/pipewire.ts`) and contacts through obexd's PBAP (`phonebook/pbap.ts`), both on the car user's **session** D-Bus; BlueZ, pairing and AVRCP stay on the system bus. A service started outside the user session (no `DBUS_SESSION_BUS_ADDRESS`) keeps Bluetooth working but reports `calls.supported: false` and a phonebook error. A telephony start failure is logged and never blocks Bluetooth booting. Setup: `docs/raspberry-pi.md`.
+- **PipeWire ≤ 1.6.9 has no `BVRA` and no in-band-ring report.** The voice assistant capability is therefore always `false` on real hardware (`POST /api/voice-assistant` → 501, the UI says "not supported"); a future backend that supports it lights it up with no renderer change. `calls.inBandRing` is a heuristic — an incoming call while the SCO transport is already active — and the renderer plays its own chime otherwise.
+- **Microphone mute is local, not HFP.** The Telephony API cannot mute the uplink, so `telephony/pw-audio.ts` finds the phone's HFP node in `pw-dump` and runs `wpctl set-mute`; `muted` is published only after that succeeds and is reset when the last call ends. `pw-dump` and `wpctl` must be on `PATH`.
+- **Call ids are D-Bus object paths** (e.g. `/org/pipewire/Telephony/ag1/call1`). They travel in JSON bodies only (`{ callId }`), never in a URL segment — that is why there is no `/api/calls/:id`.
+- **The dev telephony is a different backend, not a flag on the real one.** `BLUETOOTH_DEV_TELEPHONY=1` swaps PipeWire for `telephony/fake.ts` (no real calls at all); the dev route answers 409 if the fake is not installed and 404 when the flag is unset.
 - **Custom opencode agents** live in `.opencode/agents/`: `infotainment-ux-architect` (UI components), `react-architect` (refactors), `electron-react-auditor` (review), `test-suite-architect` (tests, see §5.7).
 
 ---
@@ -508,7 +572,10 @@ Services take injected collaborators, so no hardware is needed: `createMpv`, `dr
 | Add a service | new `services/*-service/` class extending `BaseMediaService` + `createRoutes()` + entry in `services/scripts/build.mjs` + spawn/stop and dev-watch in `frontend/electron/main.ts` + preload global + `src/services/*` |
 | Add an endpoint | a handler in that service's `createRoutes()`; `throw new HttpError(...)` for errors, `sendJson(res, …)` for success |
 | Change bluetooth discovery/pairing | `services/bluetooth-service/pairing.ts` / `phone.ts` (policy) — keep `bluez.ts` the only D-Bus file |
-| Add phone-call support | implement `CallBackend` (`services/bluetooth-service/calls.ts`) and hand it to `CallManager`; state, routes and the UI already reserve the shape |
+| Change call rules (which buttons a call offers, when dialing is allowed) | `services/bluetooth-service/telephony/model.ts` only — the service and the renderer's mock both use it; the UI renders each call's `actions` |
+| Add a telephony backend (oFono, a newer PipeWire with `BVRA`) | a new `TelephonyPort` (`telephony/port.ts`) wired in `PhoneManager`'s constructor; keep all its D-Bus code in that one adapter file, like `telephony/pipewire.ts` |
+| Change contacts / recents sync | `services/bluetooth-service/phonebook/manager.ts` (policy), `sync.ts` (when to pull), `pbap.ts` (the only obexd file) |
+| Change the phone app UI | `src/components/views/phone/*` + pure logic in `src/lib/phone/*` (tested); the global call UI is `src/components/phone/CallPill.tsx` |
 | Change suspend/resume | the service's `onSuspend`/`onResume` + its player snapshot type; keep the base state machine untouched |
 | Add a string | `src/i18n/locales/en.ts` **and** `it.ts` |
 | Add vehicle telemetry to the UI | build on `electron/udp-probe.ts` (main-process decode → IPC) — the renderer has no CAN knowledge today |
@@ -525,8 +592,10 @@ Services take injected collaborators, so no hardware is needed: `createMpv`, `dr
 | `REQUIRMENTS.MD`, `USEFUL_SOURCE.MD` | original requirements and references |
 | `docs/can-decoder.md` | CAN decoder pipeline and threading detail |
 | `docs/music.md` | media view design (**stale** on source status) |
-| `docs/bluetooth.md` | bluetooth state model, pairing flow, AVRCP/BIP cover art, BlueZ setup |
+| `docs/bluetooth.md` | bluetooth state model, pairing flow, AVRCP/BIP cover art, telephony (calls), PBAP contacts, auto-reconnect, BlueZ setup |
 | `docs/app-view-transitions.md` | App-owned directional route transitions, motion tokens, clipping, reduced motion, and Home-app checklist |
+| `docs/raspberry-pi.md` | target hardware, OS, packages, BlueZ / PipeWire / WirePlumber configuration and the bring-up checklist |
+| `.dsh/specs/phone-app/design.md` | the phone app: telephony port, calls, PBAP contacts, auto-reconnect, call pill, music interruption, phone UI |
 | `.dsh/specs/trip-service/spec.md` | trip backend: ports, segmentation, costing, windows, API, schema, env |
 | `.dsh/specs/trip-computer/spec.md` / `.dsh/specs/trip-history/spec.md` | the two trip apps |
 

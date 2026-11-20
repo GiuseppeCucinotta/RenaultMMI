@@ -28,7 +28,8 @@ import type {
   BluetoothState,
   CallActionRequest,
 } from "@/types/bluetooth";
-import { reduceMockCalls } from "@/lib/phone/mock-calls";
+import { bluetoothProbeOutcome } from "@/lib/bluetooth-mode";
+import { reduceMockCalls, type MockCallRequest } from "@/lib/phone/mock-calls";
 import type { CurrentPlaybackFeed } from "@/types/media";
 import { useI18n } from "@/i18n";
 
@@ -57,8 +58,16 @@ export interface UseBluetoothResult {
   /** Hands-free call control; in mock mode it runs the local reducer. */
   callAction: (req: CallActionRequest) => Promise<void>;
   activateVoiceAssistant: () => Promise<"ok" | "unsupported" | "no-phone">;
-  /** Mock-only: ring the browser-mode phone. A no-op against the real service. */
+  /**
+   * Mock-only: the phone's side of a call in browser mode (against the real
+   * service the dev route `POST /api/dev/telephony` plays it). No-ops in service
+   * mode. Ringing while a call is up makes the new call a waiting one.
+   */
   simulateIncomingCall: (number: string, name?: string) => void;
+  /** Mock-only: the other party answers an outgoing call (default: the first one ringing). */
+  simulateRemoteAnswer: (callId?: string) => void;
+  /** Mock-only: the other party hangs up (default: the first call). */
+  simulateRemoteHangup: (callId?: string) => void;
 }
 
 export function useBluetooth(): UseBluetoothResult {
@@ -86,9 +95,9 @@ export function useBluetooth(): UseBluetoothResult {
     const check = async (baseUrl: string) => {
       const healthy = await checkBluetoothHealth(baseUrl);
       if (cancelled) return;
-      const current = modeRef.current;
+      const outcome = bluetoothProbeOutcome(modeRef.current, healthy);
 
-      if (healthy && current !== "service") {
+      if (outcome === "load-service") {
         try {
           const loaded = await fetchBluetoothState(baseUrl);
           if (cancelled) return;
@@ -98,7 +107,7 @@ export function useBluetooth(): UseBluetoothResult {
           if (cancelled) return;
           setModeSafe("mock");
         }
-      } else if (!healthy && current === "service") {
+      } else if (outcome === "fall-back-to-mock") {
         setState(demo ? MOCK_BLUETOOTH_STATE : IDLE_BLUETOOTH_STATE);
         setModeSafe("mock");
       }
@@ -359,15 +368,27 @@ export function useBluetooth(): UseBluetoothResult {
     }
   }, [isService]);
 
-  const simulateIncomingCall = useCallback(
-    (number: string, name?: string) => {
+  const simulateMockCall = useCallback(
+    (req: MockCallRequest) => {
       if (isService) return;
-      setState((prev) => ({
-        ...prev,
-        calls: reduceMockCalls(prev.calls, { action: "simulate-incoming", number, name }, Date.now()),
-      }));
+      setState((prev) => ({ ...prev, calls: reduceMockCalls(prev.calls, req, Date.now()) }));
     },
     [isService],
+  );
+
+  const simulateIncomingCall = useCallback(
+    (number: string, name?: string) => simulateMockCall({ action: "simulate-incoming", number, name }),
+    [simulateMockCall],
+  );
+
+  const simulateRemoteAnswer = useCallback(
+    (callId?: string) => simulateMockCall({ action: "remote-answer", callId }),
+    [simulateMockCall],
+  );
+
+  const simulateRemoteHangup = useCallback(
+    (callId?: string) => simulateMockCall({ action: "remote-hangup", callId }),
+    [simulateMockCall],
   );
 
   const noPhoneConnected = t("media.bluetooth.noPhoneConnected");
@@ -429,6 +450,8 @@ export function useBluetooth(): UseBluetoothResult {
     callAction,
     activateVoiceAssistant,
     simulateIncomingCall,
+    simulateRemoteAnswer,
+    simulateRemoteHangup,
     toggle: () => sendAction("toggle"),
     next: () => sendAction("next"),
     previous: () => sendAction("previous"),

@@ -3,6 +3,7 @@ import { ResourcesPanel } from "./ResourcesPanel";
 import { UdpPanel } from "./UdpPanel";
 import { VolumePanel } from "./VolumePanel";
 import { MediaFeedPanel } from "./MediaFeedPanel";
+import { PhonePanel } from "./PhonePanel";
 import { AboutPanel } from "./AboutPanel";
 import { LanguagePanel } from "./LanguagePanel";
 import type { SystemInfo } from "./debug.types";
@@ -43,6 +44,7 @@ export function DebugPanel() {
         <VolumePanel />
         <LanguagePanel />
         <MediaFeedPanel />
+        <PhonePanel />
         <AboutPanel info={info} />
       </div>
     </div>

@@ -14,9 +14,14 @@ import type {
   TelephonyCapabilities,
 } from "../../../../services/bluetooth-service/telephony/port";
 
+/**
+ * The driver's requests plus the phone's side of a call (the mock's stand-in for
+ * the service's dev route): ring, the remote party answering, the remote hang-up.
+ */
 export type MockCallRequest =
   | CallActionRequest
-  | { action: "simulate-incoming"; number: string; name?: string };
+  | { action: "simulate-incoming"; number: string; name?: string }
+  | { action: "remote-answer" | "remote-hangup"; callId?: string };
 
 function toRaw(call: BluetoothCall): TelephonyCall {
   return {
@@ -90,6 +95,30 @@ export function reduceMockCalls(
       actions: [],
     };
     return finish(calls, [...list, incoming]);
+  }
+
+  if (req.action === "remote-answer") {
+    // Only an outgoing call can be answered by the other side; an incoming
+    // one is the driver's to answer.
+    const outgoing = (call: BluetoothCall) => call.state === "dialing" || call.state === "alerting";
+    const target = req.callId ? list.find((call) => call.id === req.callId) : list.find(outgoing);
+    if (!target || !outgoing(target)) return calls;
+    return finish(
+      calls,
+      list.map((call) =>
+        call.id === target.id
+          ? { ...call, state: "active", startedAt: call.startedAt ?? now }
+          : call.state === "active"
+            ? { ...call, state: "held" }
+            : call,
+      ),
+    );
+  }
+
+  if (req.action === "remote-hangup") {
+    const target = req.callId ? list.find((call) => call.id === req.callId) : list[0];
+    if (!target) return calls;
+    return finish(calls, list.filter((call) => call.id !== target.id));
   }
 
   switch (req.action) {

@@ -75,7 +75,21 @@ const state = {
     positionMs: 62000,
     durationMs: 254000,
   },
-  calls: { supported: false, activeCallId: null, calls: [], recentNumbers: [] },
+  // Same idle slices as the real service with no hands-free phone; use the real
+  // service with BLUETOOTH_DEV_TELEPHONY=1 to work on calls.
+  calls: {
+    supported: false,
+    capabilities: { dtmf: false, multiparty: false, voiceAssistant: false, hd: false },
+    muted: false,
+    inBandRing: false,
+    volume: 20,
+    activeCallId: null,
+    canDial: false,
+    calls: [],
+    voiceAssistant: { active: false },
+  },
+  phonebook: { status: "unsupported", contacts: 0, revision: 0, error: null },
+  reconnect: { status: "idle", target: null },
 };
 
 const clients = new Set();
@@ -125,6 +139,16 @@ function handle(req, res, body) {
 
   if (req.url?.startsWith("/api/health")) {
     respond({ ok: true, service: "bluetooth", phase: "running", ...state.adapter });
+    return;
+  }
+
+  // The phone app fetches these lists; the fake phone shares no phonebook.
+  if (req.url?.startsWith("/api/contacts")) {
+    respond({ revision: 0, contacts: [] });
+    return;
+  }
+  if (req.url?.startsWith("/api/recents")) {
+    respond({ revision: 0, recents: [] });
     return;
   }
 

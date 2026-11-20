@@ -1,7 +1,8 @@
-import { CircleSlash2, Check } from "lucide-react";
+import { CircleSlash2, Check, Smartphone } from "lucide-react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Card, CardContent } from "@/components/ui/card";
 import { useI18n } from "@/i18n";
+import { useBluetoothContext } from "@/context/bluetooth";
 import carWireframe from "@/assets/modus_wireframe.png";
 import FuelIcon from "@/assets/icons/homeIcons/fuelConsumptionIcon.svg"
 
@@ -22,6 +23,13 @@ export function CarStatus({
   const reduceMotion = useReducedMotion();
   const { t } = useI18n();
   const status = vehicleStatus ?? t("car.statusOk");
+  const { mode, state: bluetooth } = useBluetoothContext();
+  // Placeholder until the final artwork (design §7.2): only a real, connected
+  // primary phone shows here, never the browser mock.
+  const phone =
+    mode === "service"
+      ? (bluetooth.devices.find((device) => device.primary && device.connected) ?? null)
+      : null;
 
   const statEntrance = (delay: number) => ({
     initial: reduceMotion ? { opacity: 0 } : { opacity: 0, x: -16 },
@@ -37,7 +45,7 @@ export function CarStatus({
         transition={{ type: "spring", stiffness: 240, damping: 26 }}
         className="h-full"
       >
-        <Card className="h-full border border-white/10 rounded-[20px] bg-[#0a0a0a]/10 backdrop-blur-md overflow-hidden">
+        <Card className="relative h-full border border-white/10 rounded-[20px] bg-[#0a0a0a]/10 backdrop-blur-md overflow-hidden">
           <CardContent className="flex h-full p-6 gap-6">
             <div className="flex flex-col justify-between h-full w-1/2">
               {/* Stats */}
@@ -101,6 +109,17 @@ export function CarStatus({
               />
             </motion.div>
           </CardContent>
+
+          {phone && (
+            <div
+              role="status"
+              aria-label={t("car.phoneConnected", { name: phone.name })}
+              className="absolute bottom-4 right-5 z-10 flex max-w-[60%] items-center gap-2 rounded-full bg-warm-950/70 px-3 py-1.5 text-warm-300 backdrop-blur-sm"
+            >
+              <Smartphone className="size-5 shrink-0" strokeWidth={2} aria-hidden="true" />
+              <span className="truncate text-base font-semibold tracking-tight">{phone.name}</span>
+            </div>
+          )}
         </Card>
       </motion.div>
     </div>

@@ -119,6 +119,55 @@ describe("mock calls", () => {
     const back = reduceMockCalls(swapped, { action: "swap" }, 5);
     assert.deepEqual(back.calls.map((c) => c.state), ["active", "held"]);
   });
+
+  it("connects a dialled call when the remote side answers", () => {
+    const ringing = reduceMockCalls(base, { action: "dial", number: "+39 2" }, 1);
+    assert.equal(ringing.calls[0]?.state, "alerting");
+    const answered = reduceMockCalls(ringing, { action: "remote-answer" }, 5);
+    assert.equal(answered.calls[0]?.state, "active");
+    assert.equal(answered.calls[0]?.startedAt, 5);
+    assert.ok(answered.calls[0]?.actions.includes("hangup"));
+    assert.equal(answered.activeCallId, answered.calls[0]?.id);
+  });
+
+  it("holds the current call when a second dialled call is answered", () => {
+    const multi = { ...base, capabilities: { ...base.capabilities, multiparty: true } };
+    const active = reduceMockCalls(
+      reduceMockCalls(multi, { action: "simulate-incoming", number: "1" }, 1),
+      { action: "answer" },
+      2,
+    );
+    const second = reduceMockCalls(active, { action: "dial", number: "2" }, 3);
+    assert.deepEqual(second.calls.map((c) => c.state), ["active", "alerting"]);
+    const answered = reduceMockCalls(second, { action: "remote-answer" }, 4);
+    assert.deepEqual(answered.calls.map((c) => c.state), ["held", "active"]);
+  });
+
+  it("remote-answer leaves incoming calls to the driver", () => {
+    const ringing = reduceMockCalls(base, { action: "simulate-incoming", number: "1" }, 1);
+    assert.equal(reduceMockCalls(ringing, { action: "remote-answer" }, 2), ringing);
+    const id = ringing.calls[0]!.id;
+    assert.equal(reduceMockCalls(ringing, { action: "remote-answer", callId: id }, 2), ringing);
+    assert.equal(reduceMockCalls(base, { action: "remote-answer" }, 2), base);
+  });
+
+  it("remote-hangup drops the given call, or the first one", () => {
+    const active = reduceMockCalls(
+      reduceMockCalls(base, { action: "simulate-incoming", number: "1" }, 1),
+      { action: "answer" },
+      2,
+    );
+    const waiting = reduceMockCalls(active, { action: "simulate-incoming", number: "2" }, 3);
+    const second = waiting.calls[1]!.id;
+    const dropped = reduceMockCalls(waiting, { action: "remote-hangup", callId: second }, 4);
+    assert.deepEqual(dropped.calls.map((c) => c.number), ["1"]);
+    const first = reduceMockCalls(waiting, { action: "remote-hangup" }, 4);
+    assert.deepEqual(first.calls.map((c) => c.number), ["2"]);
+    const ended = reduceMockCalls(dropped, { action: "remote-hangup" }, 5);
+    assert.deepEqual(ended.calls, []);
+    assert.equal(ended.muted, false);
+    assert.equal(reduceMockCalls(base, { action: "remote-hangup" }, 6), base);
+  });
 });
 
 describe("latest gate", () => {
