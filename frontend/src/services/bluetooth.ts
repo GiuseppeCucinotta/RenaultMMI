@@ -6,6 +6,9 @@ import type {
   BluetoothPlaybackAction,
   BluetoothScanAction,
   BluetoothState,
+  CallActionRequest,
+  CallRecord,
+  Contact,
 } from "@/types/bluetooth";
 import { checkServiceHealth } from "@/services/health";
 
@@ -37,6 +40,16 @@ export async function fetchBluetoothState(baseUrl: string): Promise<BluetoothSta
   return (await response.json()) as BluetoothState;
 }
 
+/** A failed request; `status` lets callers tell "no phone" (409) from "unsupported" (501). */
+export class BluetoothRequestError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "BluetoothRequestError";
+    this.status = status;
+  }
+}
+
 async function postJson<T>(baseUrl: string, route: string, body: unknown): Promise<T> {
   const response = await fetch(`${baseUrl}${route}`, {
     method: "POST",
@@ -50,7 +63,7 @@ async function postJson<T>(baseUrl: string, route: string, body: unknown): Promi
       .json()
       .then((parsed: { error?: string }) => parsed.error)
       .catch(() => null);
-    throw new Error(detail ?? `Bluetooth request failed (${response.status})`);
+    throw new BluetoothRequestError(detail ?? `Bluetooth request failed (${response.status})`, response.status);
   }
   return (await response.json()) as T;
 }
@@ -83,6 +96,55 @@ export async function bluetoothPairingAction(
   payload: { deviceId?: string; value?: string } = {},
 ): Promise<BluetoothPairing> {
   return postJson<BluetoothPairing>(baseUrl, "/api/pairing", { action, ...payload });
+}
+
+/** Call ids are D-Bus object paths, so they always travel in the JSON body, never in a URL. */
+export async function bluetoothCallAction(
+  baseUrl: string,
+  req: CallActionRequest,
+): Promise<BluetoothState> {
+  return postJson<BluetoothState>(baseUrl, "/api/calls", req);
+}
+
+export async function bluetoothVoiceAssistant(
+  baseUrl: string,
+  action: "activate" | "cancel",
+): Promise<void> {
+  await postJson<BluetoothState>(baseUrl, "/api/voice-assistant", { action });
+}
+
+async function getJson<T>(baseUrl: string, route: string): Promise<T> {
+  const response = await fetch(`${baseUrl}${route}`);
+  if (!response.ok) throw new BluetoothRequestError(`Bluetooth request failed (${response.status})`, response.status);
+  return (await response.json()) as T;
+}
+
+export function fetchContacts(baseUrl: string): Promise<{ revision: number; contacts: Contact[] }> {
+  return getJson(baseUrl, "/api/contacts");
+}
+
+export function fetchRecents(baseUrl: string): Promise<{ revision: number; recents: CallRecord[] }> {
+  return getJson(baseUrl, "/api/recents");
+}
+
+export async function setContactFavorite(
+  baseUrl: string,
+  contactKey: string,
+  on: boolean,
+): Promise<void> {
+  await postJson<unknown>(baseUrl, "/api/favorites", { action: on ? "add" : "remove", contactKey });
+}
+
+export async function syncContacts(baseUrl: string): Promise<void> {
+  await postJson<unknown>(baseUrl, "/api/contacts/sync", {});
+}
+
+/** Dev only (`BLUETOOTH_DEV_TELEPHONY=1`): plays the phone's side of a call. */
+export async function devTelephony(
+  baseUrl: string,
+  body: { action: string; number?: string; name?: string; callId?: string },
+): Promise<void> {
+  await postJson<unknown>(baseUrl, "/api/dev/telephony", body);
 }
 
 export function subscribeBluetooth(

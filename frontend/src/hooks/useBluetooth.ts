@@ -6,6 +6,9 @@ import {
   MOCK_PHONE_IDS,
 } from "@/data/bluetooth.mock";
 import {
+  BluetoothRequestError,
+  bluetoothCallAction,
+  bluetoothVoiceAssistant,
   bluetoothPairingAction,
   bluetoothPhoneAction,
   bluetoothPlaybackAction,
@@ -23,7 +26,9 @@ import type {
   BluetoothPlaybackAction,
   BluetoothScanAction,
   BluetoothState,
+  CallActionRequest,
 } from "@/types/bluetooth";
+import { reduceMockCalls } from "@/lib/phone/mock-calls";
 import type { CurrentPlaybackFeed } from "@/types/media";
 import { useI18n } from "@/i18n";
 
@@ -49,6 +54,11 @@ export interface UseBluetoothResult {
   actionError: { deviceId: string | null; message: string } | null;
   clearActionError: () => void;
   pairing: BluetoothPairing;
+  /** Hands-free call control; in mock mode it runs the local reducer. */
+  callAction: (req: CallActionRequest) => Promise<void>;
+  activateVoiceAssistant: () => Promise<"ok" | "unsupported" | "no-phone">;
+  /** Mock-only: ring the browser-mode phone. A no-op against the real service. */
+  simulateIncomingCall: (number: string, name?: string) => void;
 }
 
 export function useBluetooth(): UseBluetoothResult {
@@ -321,6 +331,45 @@ export function useBluetooth(): UseBluetoothResult {
     [isService, runServiceCall],
   );
 
+  const callAction = useCallback(
+    async (req: CallActionRequest) => {
+      if (!isService) {
+        setState((prev) => ({ ...prev, calls: reduceMockCalls(prev.calls, req, Date.now()) }));
+        return;
+      }
+      await runServiceCall(null, async (baseUrl) => {
+        setState(await bluetoothCallAction(baseUrl, req));
+      });
+    },
+    [isService, runServiceCall],
+  );
+
+  const activateVoiceAssistant = useCallback(async (): Promise<"ok" | "unsupported" | "no-phone"> => {
+    const baseUrl = endpointRef.current;
+    if (!isService || !baseUrl) return "unsupported";
+    try {
+      await bluetoothVoiceAssistant(baseUrl, "activate");
+      return "ok";
+    } catch (error) {
+      if (error instanceof BluetoothRequestError) {
+        if (error.status === 409) return "no-phone";
+        if (error.status === 501) return "unsupported";
+      }
+      throw error;
+    }
+  }, [isService]);
+
+  const simulateIncomingCall = useCallback(
+    (number: string, name?: string) => {
+      if (isService) return;
+      setState((prev) => ({
+        ...prev,
+        calls: reduceMockCalls(prev.calls, { action: "simulate-incoming", number, name }, Date.now()),
+      }));
+    },
+    [isService],
+  );
+
   const noPhoneConnected = t("media.bluetooth.noPhoneConnected");
 
   const playbackFeed = useMemo<CurrentPlaybackFeed>(() => {
@@ -377,6 +426,9 @@ export function useBluetooth(): UseBluetoothResult {
     actionError,
     clearActionError,
     pairing: state.pairing,
+    callAction,
+    activateVoiceAssistant,
+    simulateIncomingCall,
     toggle: () => sendAction("toggle"),
     next: () => sendAction("next"),
     previous: () => sendAction("previous"),
