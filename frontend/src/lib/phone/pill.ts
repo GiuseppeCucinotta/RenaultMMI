@@ -1,3 +1,4 @@
+import type { BluetoothActionError } from "@/lib/bluetooth-action";
 import type { BluetoothCall, BluetoothCalls } from "@/types/bluetooth";
 import type { NavId } from "@/types/navigation";
 
@@ -78,4 +79,13 @@ export function inCallFocus(calls: BluetoothCalls, selectedId: string | null): B
  */
 export function callInUse(calls: BluetoothCalls): BluetoothCall | null {
   return pillCalls(calls).primary;
+}
+
+/**
+ * The error line the pill shows: a failed call action (no device row) while the
+ * pill is up. Everything else belongs to the phone app's own notices.
+ */
+export function pillActionError(error: BluetoothActionError | null, visible: boolean): string | null {
+  if (!visible || !error || error.deviceId != null || error.origin !== "call") return null;
+  return error.message;
 }

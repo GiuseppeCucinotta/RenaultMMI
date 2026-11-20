@@ -104,6 +104,7 @@ export const en = {
     },
   },
   phone: {
+    actionFailed: "Bluetooth action failed",
     imageAlt: "Phone with Bluetooth enabled",
     notConnected: {
       title: "Phone not connected",

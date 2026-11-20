@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Grid3x3, Mic, MicOff, Phone, PhoneForwarded, PhoneOff } from "lucide-react";
+import { AlertTriangle, Grid3x3, Mic, MicOff, Phone, PhoneForwarded, PhoneOff } from "lucide-react";
 import { useBluetoothContext } from "@/context/bluetooth";
 import { useI18n } from "@/i18n";
 import { OsdVolumeBar } from "@/components/OsdVolumeBar";
@@ -10,10 +10,14 @@ import { DialPad } from "@/components/phone/DialPad";
 import { CALL_VOLUME_MAX, VOLUME_OSD_HIDE_DELAY_MS } from "@/constants/entertainment";
 import { OSD_ANCHOR_CLASS, OSD_MOTION, OSD_SURFACE_CLASS } from "@/constants/osd";
 import { callerInitials, formatCallDuration } from "@/lib/phone/format";
-import { pillCalls, shouldShowCallPill } from "@/lib/phone/pill";
+import { pillActionError, pillCalls, shouldShowCallPill } from "@/lib/phone/pill";
 import { cn } from "@/lib/utils";
+import type { BluetoothActionError } from "@/lib/bluetooth-action";
 import type { BluetoothCall, CallActionRequest } from "@/types/bluetooth";
 import type { NavId } from "@/types/navigation";
+
+/** How long a failed call action stays on the pill. */
+const PILL_ERROR_MS = 5000;
 
 interface CallPillProps {
   view: NavId;
@@ -27,7 +31,7 @@ interface CallPillProps {
  * strictly from each call's `actions`; the pill never works out call rules.
  */
 export function CallPill({ view, onOpen }: CallPillProps) {
-  const { state, callAction } = useBluetoothContext();
+  const { state, callAction, actionError, clearActionError } = useBluetoothContext();
   const { t } = useI18n();
   const calls = state.calls;
   const { primary, waiting } = pillCalls(calls);
@@ -43,6 +47,7 @@ export function CallPill({ view, onOpen }: CallPillProps) {
     primary.startedAt !== null &&
     (primary.state === "active" || primary.state === "held");
   const now = useNow(1000, timed);
+  const errorLine = useTransientCallError(actionError, clearActionError, visible);
 
   const send = (req: CallActionRequest) => {
     void callAction(req);
@@ -167,6 +172,16 @@ export function CallPill({ view, onOpen }: CallPillProps) {
               </div>
             )}
 
+            {errorLine && (
+              <p
+                role="alert"
+                className="flex items-center gap-2 text-base font-medium text-warm-200"
+              >
+                <AlertTriangle className="size-5 shrink-0 text-warm-400" aria-hidden />
+                <span className="truncate">{errorLine}</span>
+              </p>
+            )}
+
             {primary && (
               <div className="flex items-center gap-6">
                 <button
@@ -260,6 +275,36 @@ function PillButton({ label, onClick, tone = "neutral", pressed, children }: Pil
       {children}
     </button>
   );
+}
+
+/**
+ * The failed call action to show on the pill (amber, not red: red is only for
+ * reject/end and missed calls). It clears itself after `PILL_ERROR_MS`, and a
+ * call-action error is dropped whenever the pill shows or hides, so an error
+ * never lingers into the phone app or comes back stale on the pill.
+ */
+function useTransientCallError(
+  actionError: BluetoothActionError | null,
+  clearActionError: () => void,
+  visible: boolean,
+): string | null {
+  const message = pillActionError(actionError, visible);
+  const visibleRef = useRef(visible);
+  const isCallError = actionError?.origin === "call" && actionError.deviceId == null;
+
+  useEffect(() => {
+    if (visibleRef.current === visible) return;
+    visibleRef.current = visible;
+    if (isCallError) clearActionError();
+  }, [visible, isCallError, clearActionError]);
+
+  useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(clearActionError, PILL_ERROR_MS);
+    return () => window.clearTimeout(timer);
+  }, [message, actionError, clearActionError]);
+
+  return message;
 }
 
 /**

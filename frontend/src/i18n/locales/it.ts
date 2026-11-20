@@ -106,6 +106,7 @@ export const it: Messages = {
     },
   },
   phone: {
+    actionFailed: "Azione Bluetooth non riuscita",
     imageAlt: "Telefono con Bluetooth attivo",
     notConnected: {
       title: "Telefono non connesso",

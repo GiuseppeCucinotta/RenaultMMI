@@ -28,6 +28,11 @@ import type {
   BluetoothState,
   CallActionRequest,
 } from "@/types/bluetooth";
+import {
+  runBluetoothAction,
+  type BluetoothActionError,
+  type BluetoothActionOrigin,
+} from "@/lib/bluetooth-action";
 import { bluetoothProbeOutcome } from "@/lib/bluetooth-mode";
 import { reduceMockCalls, type MockCallRequest } from "@/lib/phone/mock-calls";
 import type { CurrentPlaybackFeed } from "@/types/media";
@@ -52,7 +57,7 @@ export interface UseBluetoothResult {
   /** Device currently being paired/connected, for per-row spinners. */
   busyDeviceId: string | null;
   /** Last action error, shown inline on the affected device row. */
-  actionError: { deviceId: string | null; message: string } | null;
+  actionError: BluetoothActionError | null;
   clearActionError: () => void;
   pairing: BluetoothPairing;
   /** Hands-free call control; in mock mode it runs the local reducer. */
@@ -75,10 +80,7 @@ export function useBluetooth(): UseBluetoothResult {
   const [mode, setMode] = useState<BluetoothMode>("loading");
   const [state, setState] = useState<BluetoothState>(IDLE_BLUETOOTH_STATE);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<{
-    deviceId: string | null;
-    message: string;
-  } | null>(null);
+  const [actionError, setActionError] = useState<BluetoothActionError | null>(null);
   const endpointRef = useRef<string | null>(null);
   const modeRef = useRef<BluetoothMode>("loading");
   const demo = useMemo(() => bluetoothDemoEnabled(), []);
@@ -258,24 +260,30 @@ export function useBluetooth(): UseBluetoothResult {
     [],
   );
 
+  const unreachableMessage = t("phone.notConnected.serviceDown");
+  const fallbackMessage = t("phone.actionFailed");
   const runServiceCall = useCallback(
-    async (deviceId: string | null, call: (baseUrl: string) => Promise<void>) => {
-      const baseUrl = endpointRef.current;
-      if (!baseUrl) return;
+    async (
+      deviceId: string | null,
+      call: (baseUrl: string) => Promise<void>,
+      origin: BluetoothActionOrigin = "device",
+    ) => {
       setBusyDeviceId(deviceId);
       setActionError(null);
       try {
-        await call(baseUrl);
-      } catch (error) {
-        setActionError({
+        const error = await runBluetoothAction({
+          baseUrl: endpointRef.current,
           deviceId,
-          message: error instanceof Error ? error.message : "Bluetooth action failed",
+          origin,
+          messages: { unreachable: unreachableMessage, fallback: fallbackMessage },
+          call,
         });
+        setActionError(error);
       } finally {
         setBusyDeviceId(null);
       }
     },
-    [],
+    [unreachableMessage, fallbackMessage],
   );
 
   const scan = useCallback(
@@ -346,9 +354,13 @@ export function useBluetooth(): UseBluetoothResult {
         setState((prev) => ({ ...prev, calls: reduceMockCalls(prev.calls, req, Date.now()) }));
         return;
       }
-      await runServiceCall(null, async (baseUrl) => {
-        setState(await bluetoothCallAction(baseUrl, req));
-      });
+      await runServiceCall(
+        null,
+        async (baseUrl) => {
+          setState(await bluetoothCallAction(baseUrl, req));
+        },
+        "call",
+      );
     },
     [isService, runServiceCall],
   );
