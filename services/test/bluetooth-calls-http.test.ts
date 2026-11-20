@@ -47,6 +47,7 @@ async function withService(
       logger,
     }),
     phonebookPort: null,
+    autoReconnect: false,
   });
   const service = new BluetoothService(config, {
     logger,
@@ -170,6 +171,7 @@ test("a telephony start failure does not stop Bluetooth booting", async () => {
     artworkFactory: (b, d) => new ArtworkService(b, d, () => null),
     telephony: fake,
     phonebookPort: null,
+    autoReconnect: false,
   });
   await manager.start();
   assert.equal(manager.getState().available, true);

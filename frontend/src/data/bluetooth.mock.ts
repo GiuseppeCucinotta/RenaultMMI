@@ -46,6 +46,7 @@ export const IDLE_BLUETOOTH_STATE: BluetoothState = {
     voiceAssistant: { active: false },
   },
   phonebook: { status: "idle", contacts: 0, revision: 0, error: null },
+  reconnect: { status: "idle", target: null },
 };
 
 const MOCK_PHONE_ID = "/org/bluez/hci0/dev_60_06_E3_15_F2_B7";

@@ -31,6 +31,7 @@ function harness(options: { devices?: ReturnType<typeof device>[] } = {}) {
     },
     telephony: null,
     phonebookPort: null,
+    autoReconnect: false,
     logger: createSilentLogger(),
     bluez: bluez as unknown as BluezPort,
     agent: agent as unknown as AgentPort,

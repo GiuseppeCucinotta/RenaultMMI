@@ -9,8 +9,10 @@
  */
 
 import type { PhonebookSummary } from "./phonebook/manager.js";
+import type { ReconnectState } from "./reconnect.js";
 import type { TelephonyCallState } from "./telephony/port.js";
 
+export type { ReconnectState };
 export type { CallRecord, Contact, PhonebookSummary } from "./phonebook/manager.js";
 
 /* --------------------------------- adapter -------------------------------- */
@@ -190,6 +192,8 @@ export interface BluetoothState {
   calls: BluetoothCalls;
   /** Summary only; the lists are fetched from `/api/contacts` and `/api/recents` when `revision` changes. */
   phonebook: PhonebookSummary;
+  /** Start-up auto-reconnect progress. */
+  reconnect: ReconnectState;
 }
 
 /* ------------------------------- api payloads ----------------------------- */
@@ -283,6 +287,8 @@ export const IDLE_PHONEBOOK: PhonebookSummary = {
   error: null,
 };
 
+export const IDLE_RECONNECT: ReconnectState = { status: "idle", target: null };
+
 export const IDLE_BLUETOOTH_STATE: BluetoothState = {
   available: false,
   adapter: NO_ADAPTER,
@@ -292,4 +298,5 @@ export const IDLE_BLUETOOTH_STATE: BluetoothState = {
   media: IDLE_MEDIA,
   calls: IDLE_CALLS,
   phonebook: IDLE_PHONEBOOK,
+  reconnect: IDLE_RECONNECT,
 };

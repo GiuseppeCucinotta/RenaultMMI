@@ -166,6 +166,14 @@ export interface BluetoothState {
   calls: BluetoothCalls;
   /** Summary only; fetch `/api/contacts` and `/api/recents` when `revision` changes. */
   phonebook: PhonebookSummary;
+  /** Start-up auto-reconnect progress. */
+  reconnect: ReconnectState;
+}
+
+/** Mirrors services/bluetooth-service/reconnect.ts. */
+export interface ReconnectState {
+  status: "idle" | "searching" | "done";
+  target: string | null;
 }
 
 export interface BluetoothHealth {

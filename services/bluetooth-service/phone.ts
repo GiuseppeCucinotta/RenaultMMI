@@ -14,6 +14,7 @@ import { logger as defaultLogger } from "./logger.js";
 import { MediaController } from "./media.js";
 import { PairingManager } from "./pairing.js";
 import { PairingAgent } from "./agent.js";
+import { AutoReconnect } from "./reconnect.js";
 import { PhonebookManager } from "./phonebook/manager.js";
 import { PbapClient } from "./phonebook/pbap.js";
 import type { PhonebookPort } from "./phonebook/port.js";
@@ -22,6 +23,7 @@ import type { AgentPort, BluezPort } from "./ports.js";
 import { capabilitiesOf, classifyDeviceKind, isPhoneCandidate } from "./devices.js";
 import {
   IDLE_BLUETOOTH_STATE,
+  IDLE_RECONNECT,
   NO_ADAPTER,
   type BluetoothAdapter,
   type CallActionRequest,
@@ -66,6 +68,8 @@ export interface PhoneManagerOptions {
    * pass `null` or a fake so nothing can reach obexd.
    */
   phonebookPort?: PhonebookPort | null;
+  /** Reconnect the last phone at start (default true). Tests turn it off. */
+  autoReconnect?: boolean;
 }
 
 /**
@@ -87,6 +91,7 @@ export class PhoneManager extends EventEmitter {
   private readonly telephony: TelephonyPort | null;
   private readonly phonebookStore: PhonebookStore;
   private readonly phonebook: PhonebookManager;
+  private readonly reconnect: AutoReconnect | null;
   /** The PBAP client this manager created (and so must close), if any. */
   private readonly pbap: PbapClient | null;
   private readonly logger: Logger;
@@ -160,6 +165,16 @@ export class PhoneManager extends EventEmitter {
         .catch((error: unknown) => this.logger.warn(`call history refresh failed: ${errorMessage(error)}`));
     });
 
+    this.reconnect =
+      options.autoReconnect === false
+        ? null
+        : new AutoReconnect({
+            bluez: this.bluez,
+            lastConnected: () => this.phonebookStore.lastConnected(),
+            logger: this.logger,
+          });
+    this.reconnect?.on("state", () => this.publish());
+
     this.bluez.on("changed", () => this.onBluezChanged());
     this.bluez.on("device-connected", () => void this.onPrimaryConnected());
     this.bluez.on("discovery-stopped", () => this.publish());
@@ -192,9 +207,11 @@ export class PhoneManager extends EventEmitter {
     // property change will announce it: read the media slice once here.
     this.refreshMedia();
     this.publish();
+    this.reconnect?.start().catch((error: unknown) => this.logger.warn(`auto-reconnect failed: ${errorMessage(error)}`));
   }
 
   async stop(): Promise<void> {
+    this.reconnect?.stop();
     this.media.stopTick();
     await this.agent.unregister();
     await this.bluez.stopDiscovery();
@@ -498,6 +515,7 @@ export class PhoneManager extends EventEmitter {
         media: this.media.getState(),
         calls: this.calls.getState(),
         phonebook: this.phonebook.getSummary(),
+        reconnect: this.reconnect?.getState() ?? IDLE_RECONNECT,
       };
       this.emit("state", this.state);
       return;
@@ -528,6 +546,7 @@ export class PhoneManager extends EventEmitter {
       media: this.media.getState(),
       calls: this.calls.getState(),
       phonebook: this.phonebook.getSummary(),
+      reconnect: this.reconnect?.getState() ?? IDLE_RECONNECT,
     };
 
     this.state = next;

@@ -86,6 +86,7 @@ async function withService(run: (ctx: Ctx) => Promise<void>): Promise<void> {
       logger,
     }),
     phonebookPort: port,
+    autoReconnect: false,
   });
   const service = new BluetoothService(config, {
     logger,
