@@ -17,7 +17,7 @@ export interface SourceNowPlaying {
 
 /**
  * Per-source contract consumed by the now-playing hub. Every audio source
- * (Bluetooth, CD, FM, Jukebox, ...) implements one so consumers stay
+ * (Bluetooth, CD, Jukebox, ...) implements one so consumers stay
  * source-agnostic.
  */
 export interface MediaSourceAdapter {

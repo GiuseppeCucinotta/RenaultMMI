@@ -63,7 +63,6 @@ export const en = {
     sources: {
       bluetooth: "Bluetooth",
       cd: "CD",
-      fm: "FM",
       jukebox: "Jukebox",
     },
     bluetooth: {

@@ -1,4 +1,4 @@
-import { Bluetooth, Disc, Disc3, Music2, Radio, type LucideIcon } from "lucide-react";
+import { Bluetooth, Disc, Disc3, Music2, type LucideIcon } from "lucide-react";
 import type { SourceSelectorProps } from "@/types/media";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -7,7 +7,6 @@ import { useI18n, getMessage, type TranslationKey } from "@/i18n";
 const ICONS: Record<string, LucideIcon> = {
   bluetooth: Bluetooth,
   cd: Disc3,
-  fm: Radio,
   jukebox: Disc,
 };
 

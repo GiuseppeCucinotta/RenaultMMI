@@ -14,7 +14,6 @@ export const DEFAULT_PLAYBACK_FEED: CurrentPlaybackFeed = {
 export const DEFAULT_SOURCES: MediaSource[] = [
   { id: "bluetooth", name: "Bluetooth", iconKey: "bluetooth" },
   { id: "cd", name: "CD", iconKey: "cd" },
-  { id: "fm", name: "FM", iconKey: "fm" },
   { id: "jukebox", name: "Jukebox", iconKey: "jukebox" },
 ];
 

@@ -65,7 +65,6 @@ export const it: Messages = {
     sources: {
       bluetooth: "Bluetooth",
       cd: "CD",
-      fm: "FM",
       jukebox: "Jukebox",
     },
     bluetooth: {

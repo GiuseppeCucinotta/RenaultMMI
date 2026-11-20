@@ -5,21 +5,18 @@ The Media view is split by audio source. The source selector is rendered by
 The router view `MediaView` renders `MusicApp`, which branches on the selected
 source id.
 
-This is currently the only fully working feature of the frontend. Two of the
-four sources (Bluetooth, CD, FM) are placeholders; only the **Jukebox** source
-has a real implementation.
+All three sources have a real backend today.
 
 ## Sources
 
 The available sources are defined in `src/data/media.ts`
-(`DEFAULT_SOURCES`): Bluetooth, CD, FM and Jukebox. The selected one lives in
-the `SourceFeed` state at the top of the app.
+(`DEFAULT_SOURCES`): Bluetooth, CD and Jukebox. The selected one lives in
+the `SourceFeed` state at the top of the app. There is no FM/radio source.
 
 | Source | Status |
 | --- | --- |
-| Bluetooth | Not implemented yet |
-| CD | Not implemented yet |
-| FM | Not implemented yet |
+| Bluetooth | Implemented |
+| CD | Implemented |
 | Jukebox | Implemented |
 
 ## Now playing (home screen)
@@ -40,7 +37,7 @@ what is really playing, independent of which view is open:
   `MediaSourceAdapter` implementing a small contract
   (`getNowPlaying`, `isActive`, `togglePlayPause`, `skipToNext`).
 
-Adding a new source (Bluetooth, CD, FM) means adding a real adapter to the
+Adding a new source means adding a real adapter to the
 `SOURCE_ADAPTER_FACTORIES` map — the home player and any future consumer pick
 it up with no further changes. Until then they fall back to `EMPTY_ADAPTER`
 (a no-op that reports "No Media").
@@ -149,15 +146,15 @@ SSE endpoint. The emitted state is a JSON object (`JukeboxPlaybackState`):
 - **Library mode** (`JukeboxView`): the CoverFlow carousel. `CoverFlowItem`
   renders each album as a 3D card (translation + `rotateY` + scale + opacity by
   distance from the focused index) with a mirrored reflection and a warm glow
-  on the focused card. `useCoverFlowNavigation` binds wheel, arrow keys, drag
-  and Enter to focus/select.
+  on the focused card. `useCoverFlowNavigation` binds tap, horizontal drag and
+  arrow keys to focus/select.
 - **Player mode**: selecting an album calls `playAlbum`, which starts playback
   and switches to the existing `PlayerDisplay`, with the transport controls
   (`previous` / `toggle` / `next` / `seek`) wired to the service actions and a
   back button returning to the library.
 
-In jukebox mode the global rotary navigation (`useRotaryNavigation`) is
-disabled in `MediaView`, so the CoverFlow owns wheel and keyboard input.
+Nothing competes for input in jukebox mode: the CoverFlow owns the pointer, and
+the queue drawer is a plain finger-scrollable list (`useDragToScroll`).
 
 ### Building and running
 

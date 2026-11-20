@@ -18,7 +18,7 @@ export const EMPTY_ADAPTER: MediaSourceAdapter = {
 /**
  * Adapters provide the "now playing" contract per audio source.
  *
- * Adding a source (Bluetooth, CD, FM, ...) means giving it a real adapter in
+ * Adding a source (Bluetooth, CD, Jukebox, ...) means giving it a real adapter in
  * the map below — the home player and any future consumer pick it up with no
  * further changes. Adapter factories are plain closures over data the source
  * already provides (e.g. the jukebox/bluetooth contexts); they are NOT hooks,

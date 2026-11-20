@@ -176,7 +176,7 @@ test("setActiveSource keeps a paused album paused after the roundtrip", async ()
     await apiPost(`${base}/api/play`, { albumId: ALBUM_ID });
     await apiPost(`${base}/api/playback`, { action: "pause" });
 
-    await controller.setActiveSource("fm");
+    await controller.setActiveSource("cd");
     assert.equal(mpvFactory.instances[0].running, false);
 
     await controller.setActiveSource("jukebox");
@@ -200,7 +200,6 @@ test("rapid source switches serialise and leave the jukebox restored", async () 
     const switches = await Promise.all([
       controller.setActiveSource("bluetooth"),
       controller.setActiveSource("cd"),
-      controller.setActiveSource("fm"),
       controller.setActiveSource("jukebox"),
     ]);
 

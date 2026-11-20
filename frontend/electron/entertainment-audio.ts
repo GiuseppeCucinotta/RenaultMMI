@@ -46,11 +46,14 @@ class ServiceVolumeBackend implements VolumeBackend {
   }
 }
 
-/** Fallback for sources whose audio stream is not wired up yet: change nothing system-wide. */
+/**
+ * Safety net for a source id that is not registered in `sourceBackends`: it
+ * changes nothing rather than falling through to some other source's stream.
+ */
 class NoopVolumeBackend implements VolumeBackend {
   async apply(): Promise<void> {
-    // The source has no real stream yet (FM placeholder). A real backend is
-    // registered in `sourceBackends` once the source produces audio.
+    // Unknown source: no stream to touch. A real backend is registered in
+    // `sourceBackends` when a source starts producing audio.
   }
 }
 
