@@ -12,6 +12,7 @@ describe("numbers", () => {
     assert.equal(numbersMatch("3331234567", "+393331234567"), true);
   });
   it("short codes only match exactly", () => {
+    assert.equal(numbersMatch("3331234567", "3331234568"), false);
     assert.equal(numbersMatch("112", "+39112"), false);
     assert.equal(numbersMatch("*21#", "*21#"), true);
   });
@@ -21,12 +22,16 @@ describe("vcard", () => {
   it("parses a 3.0 card with folded lines and two numbers", () => {
     const text = [
       "BEGIN:VCARD", "VERSION:3.0", "UID:abc-1", "FN:Mario",
-      " Rossi", "TEL;TYPE=CELL:+39 333 111", "TEL;TYPE=WORK,VOICE:06 1234", "END:VCARD", "",
+      "  Rossi", "TEL;TYPE=CELL:+39 333 111", "TEL;TYPE=WORK,VOICE:06 1234", "END:VCARD", "",
     ].join("\r\n");
     const [c] = parseVCards(text);
-    assert.equal(c?.name, "MarioRossi");
+    assert.equal(c?.name, "Mario Rossi");
     assert.equal(c?.uid, "abc-1");
     assert.deepEqual(c?.numbers.map((n) => n.label), ["mobile", "work"]);
+  });
+  it("removes exactly one character on a mid-word fold", () => {
+    const [c] = parseVCards("BEGIN:VCARD\r\nFN:Mar\r\n io Rossi\r\nEND:VCARD\r\n");
+    assert.equal(c?.name, "Mario Rossi");
   });
   it("parses a 2.1 quoted-printable card with a soft break and accents", () => {
     const text =
@@ -57,6 +62,7 @@ describe("vcard", () => {
       "BEGIN:VCARD", "TEL:222", "X-IRMC-CALL-DATETIME;RECEIVED:20261120T104200Z", "END:VCARD",
       "BEGIN:VCARD", "TEL:333", "X-IRMC-CALL-DATETIME;DIALED:20261120T104200", "END:VCARD",
       "BEGIN:VCARD", "TEL:444", "X-IRMC-CALL-DATETIME;DIALED:garbage", "END:VCARD",
+      "BEGIN:VCARD", "TEL:555", "X-IRMC-CALL-DATETIME:20261120T104200", "END:VCARD",
     ].join("\r\n");
     const r = parseCallHistory(text);
     assert.equal(r.length, 3);
