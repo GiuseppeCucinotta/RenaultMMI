@@ -76,6 +76,8 @@ export class PipewireTelephony extends EventEmitter implements TelephonyPort {
   private bus: TelephonyBus | null = null;
   private objects = new Map<string, Ifaces>();
   private gatewayPath: string | null = null;
+  /** Last HFP speaker level requested, re-sent when the tracked gateway switches phones. */
+  private speakerLevel: number | null = null;
   private started = false;
   private warnedNoBus = false;
   private warnedNoService = false;
@@ -254,6 +256,7 @@ export class PipewireTelephony extends EventEmitter implements TelephonyPort {
   async setSpeakerVolume(level: number): Promise<void> {
     const { bus, gateway } = this.requireGateway();
     const value = Math.max(0, Math.min(15, Math.round(level)));
+    this.speakerLevel = value;
     await bus.setByte(gateway, AG_IFACE, "SpeakerVolume", value);
   }
 
@@ -315,6 +318,15 @@ export class PipewireTelephony extends EventEmitter implements TelephonyPort {
     this.gatewayPath = next;
     if (previous !== next) {
       this.log.log(next ? `telephony: tracking audio gateway ${next}` : "telephony: no audio gateway for the phone");
+      // A direct switch keeps isAvailable() true, so CallManager sees no new
+      // phone; the new gateway inherits the gain here. (null → gateway is
+      // CallManager's job: it applies the persisted volume on that edge.)
+      if (previous && next && this.speakerLevel != null && this.bus) {
+        const level = this.speakerLevel;
+        void this.bus
+          .setByte(next, AG_IFACE, "SpeakerVolume", level)
+          .catch((error) => this.log.warn(`telephony: could not set the speaker volume: ${errorMessage(error)}`));
+      }
       this.emit("changed");
       return;
     }

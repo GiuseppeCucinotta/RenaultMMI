@@ -45,6 +45,8 @@ export class CallManager extends EventEmitter {
   private volume = DEFAULT_VOLUME;
   private muted = false;
   private hadCalls = false;
+  /** Availability seen by the last refresh: a phone that (re)appears gets the call volume. */
+  private supported = false;
   private readonly startedAt = new Map<string, number>();
   private started = false;
   private readonly onChanged = () => void this.refresh();
@@ -67,7 +69,7 @@ export class CallManager extends EventEmitter {
     if (!telephony) return;
     telephony.on("changed", this.onChanged);
     await telephony.start();
-    await this.applyVolume();
+    // Applies the persisted volume if a phone is already there (see refresh()).
     this.refresh();
   }
 
@@ -77,6 +79,7 @@ export class CallManager extends EventEmitter {
     const telephony = this.telephony;
     if (!telephony) return;
     (telephony as Partial<NodeJS.EventEmitter>).off?.("changed", this.onChanged);
+    this.supported = false;
     await telephony.stop();
   }
 
@@ -265,7 +268,16 @@ export class CallManager extends EventEmitter {
   private refresh(): void {
     const telephony = this.telephony;
     if (!telephony) return;
-    const raw = telephony.isAvailable() ? telephony.calls() : [];
+    const available = telephony.isAvailable();
+    // The speaker gain lives on the phone, so a phone that appears after start
+    // (the normal case: it connects later) must be told the persisted volume.
+    const appeared = available && !this.supported;
+    // Set before sending: a port may emit "changed" synchronously from the call.
+    this.supported = available;
+    if (appeared) {
+      void this.applyVolume().catch((error) => this.log.warn(`could not apply the call volume: ${String(error)}`));
+    }
+    const raw = available ? telephony.calls() : [];
     const ids = new Set(raw.map((call) => call.id));
     for (const call of raw) {
       if (call.state === "active" && !this.startedAt.has(call.id)) this.startedAt.set(call.id, this.clock());

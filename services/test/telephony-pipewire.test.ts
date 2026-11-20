@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { createSilentLogger } from "../shared/logger.js";
 import { ArtworkService } from "../bluetooth-service/artwork.js";
+import { CallManager, NOOP_CALL_AUDIO } from "../bluetooth-service/calls.js";
 import { PhoneManager } from "../bluetooth-service/phone.js";
 import type { AgentPort, BluezPort } from "../bluetooth-service/ports.js";
 import { UnsupportedError } from "../bluetooth-service/telephony/port.js";
@@ -265,6 +266,43 @@ test("a failing GetManagedObjects leaves the adapter unavailable but listening",
   await telephony.stop();
 });
 
+test("CallManager pushes the persisted volume to a gateway that appears after start", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pw-calls-"));
+  const { bus, telephony } = harness();
+  const manager = new CallManager({
+    telephony,
+    audio: NOOP_CALL_AUDIO,
+    settingsPath: path.join(dir, "call-settings.json"),
+    logger: createSilentLogger(),
+  });
+  await manager.start();
+  assert.deepEqual(bus.bytes, []);
+  bus.add(AG, gateway("AA:BB"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(bus.bytes, [{ path: AG, iface: AG_IFACE, prop: "SpeakerVolume", value: 10 }]);
+  bus.set(AG, TRANSPORT_IFACE, { State: "active" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(bus.bytes.length, 1, "a property change on the same gateway does not re-send");
+  await manager.stop();
+});
+
+test("switching the tracked gateway re-sends the last speaker volume to the new one", async () => {
+  const { bus, telephony, setAddress } = harness();
+  const AG2 = "/org/pipewire/Telephony/ag2";
+  bus.objects[AG] = gateway("AA:BB");
+  bus.objects[AG2] = gateway("CC:DD");
+  await telephony.start();
+  await telephony.setSpeakerVolume(12);
+  setAddress("CC:DD");
+  telephony.refresh();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(bus.bytes, [
+    { path: AG, iface: AG_IFACE, prop: "SpeakerVolume", value: 12 },
+    { path: AG2, iface: AG_IFACE, prop: "SpeakerVolume", value: 12 },
+  ]);
+  await telephony.stop();
+});
+
 /* ------------------------------ microphone mute ----------------------------- */
 
 const PW_DUMP = JSON.stringify([
@@ -379,6 +417,8 @@ test("PhoneManager refreshes the PipeWire adapter when the primary phone changes
     agent: new FakeAgent() as unknown as AgentPort,
     artworkFactory: (b, d) => new ArtworkService(b, d, () => null),
     telephony,
+    // Never let the default PipewireCallAudio spawn pw-dump from a test.
+    callAudio: NOOP_CALL_AUDIO,
   });
   await manager.start();
   assert.equal(manager.getState().calls.supported, false);

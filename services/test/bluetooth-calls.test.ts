@@ -116,6 +116,36 @@ test("volume persists and maps to HFP", async () => {
   assert.equal(JSON.parse(await fs.readFile(settingsPath, "utf8")).volume, 0);
 });
 
+test("the call volume is re-sent when the phone becomes available again", async () => {
+  const { manager, telephony } = await harness();
+  const sent = () => telephony.invocations.filter((i) => i.verb === "setSpeakerVolume");
+  assert.deepEqual(sent(), [{ verb: "setSpeakerVolume", args: [10] }], "applied once at start");
+  telephony.setAvailable(false);
+  assert.equal(sent().length, 1, "nothing to send to while unavailable");
+  telephony.setAvailable(true);
+  assert.deepEqual(sent(), [
+    { verb: "setSpeakerVolume", args: [10] },
+    { verb: "setSpeakerVolume", args: [10] },
+  ]);
+  telephony.simulateIncoming("+39333");
+  assert.equal(sent().length, 2, "ordinary changes do not re-send");
+  await manager.stop();
+});
+
+test("a phone that appears after start gets the persisted volume", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "calls-test-"));
+  const settingsPath = path.join(dir, "call.json");
+  await fs.writeFile(settingsPath, JSON.stringify({ volume: 30 }));
+  const telephony = new FakeTelephony();
+  telephony.available = false;
+  const manager = new CallManager({ telephony, audio: new FakeAudio(), settingsPath, logger: createSilentLogger() });
+  await manager.start();
+  assert.deepEqual(telephony.invocations, []);
+  telephony.setAvailable(true);
+  assert.deepEqual(telephony.invocations, [{ verb: "setSpeakerVolume", args: [15] }]);
+  await manager.stop();
+});
+
 test("mute toggles the microphone and resets when calls end", async () => {
   const { manager, telephony, audio } = await harness();
   let ended = 0;
