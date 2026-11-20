@@ -2,7 +2,9 @@ import { useCallback } from "react";
 
 import { useI18n } from "@/i18n";
 import { useTripHistory } from "@/hooks/useTripHistory";
-import { cn } from "@/lib/utils";
+import { isTripDataLoading } from "@/lib/trip-view";
+import { useDragToScroll } from "@/hooks/useDragToScroll";
+import { TripLoadingPanel } from "../TripLoadingPanel";
 import { RouteMap } from "./RouteMap";
 import { TripDetailPanel } from "./TripDetailPanel";
 import { TripListItemCard } from "./TripListItemCard";
@@ -22,6 +24,8 @@ import { TripListItemCard } from "./TripListItemCard";
 export function TripHistoryView() {
   const { t } = useI18n();
   const {
+    mode,
+    isInitialLoading,
     trips,
     selectedTripId,
     selectTrip,
@@ -32,6 +36,14 @@ export function TripHistoryView() {
     merge,
     split,
   } = useTripHistory();
+  const loading = isTripDataLoading(mode, isInitialLoading);
+  const visibleDetail =
+    !loadingDetail && selectedTripId !== null && detail?.id === selectedTripId ? detail : null;
+  const visibleCoordinates =
+    !loadingDetail && selectedTripId !== null && coordinates?.tripId === selectedTripId
+      ? coordinates
+      : null;
+  const listRef = useDragToScroll<HTMLDivElement>();
 
   const handleSplit = useCallback(
     (stageId: number) => {
@@ -42,7 +54,7 @@ export function TripHistoryView() {
   );
 
   return (
-    <div className="flex h-full w-full flex-col gap-4" data-testid="trip-history">
+    <div className="flex h-full min-h-0 w-full flex-col gap-4 overflow-hidden" data-testid="trip-history">
       <header className="flex items-baseline gap-4">
         <h1 className="text-3xl tracking-wide text-warm-100">{t("trip.history.title")}</h1>
         {error ? (
@@ -52,12 +64,15 @@ export function TripHistoryView() {
         ) : null}
       </header>
 
-      <div className="flex min-h-0 flex-1 gap-6">
+      <div className="flex min-h-0 flex-1 gap-6 overflow-hidden">
         <div
+          ref={listRef}
           data-testid="trip-list"
-          className="flex w-[46%] min-w-0 shrink-0 flex-col gap-3 overflow-y-auto pr-2"
+          className="flex min-h-0 w-[46%] min-w-0 shrink-0 cursor-grab touch-pan-y flex-col gap-3 overflow-y-auto pr-2 active:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          {trips.length === 0 ? (
+          {loading ? (
+            <TripLoadingPanel compact />
+          ) : trips.length === 0 ? (
             <p className="mt-8 text-base text-warm-100/40">{t("trip.history.empty")}</p>
           ) : (
             trips.map((trip, index) => {
@@ -77,13 +92,19 @@ export function TripHistoryView() {
           )}
         </div>
 
-        <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col gap-3")}>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
           <RouteMap
-            coordinates={coordinates}
+            coordinates={visibleCoordinates}
             loading={loadingDetail}
             className="min-h-0 flex-1"
           />
-          {detail ? <TripDetailPanel detail={detail} onSplitAt={handleSplit} /> : null}
+          {visibleDetail ? (
+            <TripDetailPanel
+              detail={visibleDetail}
+              onSplitAt={handleSplit}
+              className="min-h-0 overflow-y-auto"
+            />
+          ) : null}
         </div>
       </div>
     </div>

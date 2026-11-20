@@ -11,7 +11,11 @@
  * Those live in the service, so a card and the graph above it cannot disagree.
  */
 
-import type { TripCoordinate, TripMetric, TripTrend } from "@/types/trip";
+import type { TripCoordinate, TripMetric, TripMode, TripTrend } from "@/types/trip";
+
+export function isTripDataLoading(mode: TripMode, isInitialLoading: boolean): boolean {
+  return mode === "loading" || isInitialLoading;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Money and units                                                            */

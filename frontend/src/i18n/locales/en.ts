@@ -5,6 +5,7 @@ export const en = {
     media: "Media",
   },
   trip: {
+    loading: "Loading trip data",
     computer: {
       title: "Trip Computer",
       card: {

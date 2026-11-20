@@ -7,6 +7,7 @@ export const it: Messages = {
     media: "Media",
   },
   trip: {
+    loading: "Caricamento dati viaggio",
     computer: {
       title: "Computer di viaggio",
       card: {

@@ -14,6 +14,7 @@ import {
   formatScaleBar,
   formatSeconds,
   isCurrencyUnit,
+  isTripDataLoading,
   niceScaleBarMeters,
   projectRoute,
 } from "@/lib/trip-view";
@@ -37,6 +38,13 @@ function metric(overrides: Partial<TripMetric> = {}): TripMetric {
     ...overrides,
   };
 }
+
+test("trip data stays hidden until service readiness settles, while mock mode is ready", () => {
+  assert.equal(isTripDataLoading("loading", false), true);
+  assert.equal(isTripDataLoading("service", true), true);
+  assert.equal(isTripDataLoading("service", false), false);
+  assert.equal(isTripDataLoading("mock", false), false);
+});
 
 /* --------------------------------- deltas --------------------------------- */
 
