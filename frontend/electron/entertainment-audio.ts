@@ -11,6 +11,37 @@ export interface PlaybackPort {
   send(sourceId: string, action: 'play' | 'pause'): Promise<void>
 }
 
+/** Sends one request to a source's local service (`/api/state`, `/api/playback`). */
+export type PlaybackRequest = (sourceId: string, path: string, init?: RequestInit) => Promise<Response>
+
+/**
+ * {@link PlaybackPort} over the sources' HTTP APIs. `send` rejects on a non-2xx
+ * answer, so the controller logs a failed pause and does not later "resume"
+ * music it never paused. `isPlaying` treats any failure as "not playing".
+ */
+export function createHttpPlaybackPort(request: PlaybackRequest): PlaybackPort {
+  return {
+    isPlaying: async (sourceId) => {
+      try {
+        const response = await request(sourceId, '/api/state')
+        if (!response.ok) return false
+        const body = (await response.json()) as { isPlaying?: unknown }
+        return body.isPlaying === true
+      } catch {
+        return false
+      }
+    },
+    send: async (sourceId, action) => {
+      const response = await request(sourceId, '/api/playback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      })
+      if (!response.ok) throw new Error(`${action} on ${sourceId} failed: HTTP ${response.status}`)
+    },
+  }
+}
+
 interface VolumeBackend {
   apply(percent: number): Promise<void>
 }

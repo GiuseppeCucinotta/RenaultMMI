@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  createHttpPlaybackPort,
   EntertainmentVolumeController,
   type PlaybackPort,
 } from "../electron/entertainment-audio.js";
@@ -107,4 +108,50 @@ test("without a playback port setInterrupted only tracks the flag", async () => 
   assert.equal(controller.isInterrupted(), true);
   await controller.setInterrupted(false);
   assert.equal(controller.isInterrupted(), false);
+});
+
+test("the HTTP playback port rejects a non-2xx pause, so the source is not resumed later", async () => {
+  const requests: Array<{ sourceId: string; path: string; body: unknown }> = [];
+  let status = 503;
+  const port = createHttpPlaybackPort(async (sourceId, path, init) => {
+    requests.push({ sourceId, path, body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (path === "/api/state") return new Response(JSON.stringify({ isPlaying: true }), { status: 200 });
+    return new Response(JSON.stringify({ error: "mpv is gone" }), { status });
+  });
+  await assert.rejects(port.send("jukebox", "pause"), /HTTP 503/);
+
+  const sends: string[] = [];
+  const controller = new EntertainmentVolumeController({
+    jukeboxPort: 1,
+    bluetoothPort: 1,
+    cdPort: 1,
+    defaultSourceId: "jukebox",
+    setSourceSuspended: async () => undefined,
+    playback: {
+      isPlaying: (id) => port.isPlaying(id),
+      send: async (id, action) => {
+        sends.push(action);
+        await port.send(id, action);
+      },
+    },
+    stepCallVolume: async () => undefined,
+  });
+  await controller.setInterrupted(true);
+  await controller.setInterrupted(false);
+  assert.deepEqual(sends, ["pause"], "a pause that failed is never answered with a play");
+
+  status = 200;
+  await port.send("jukebox", "pause");
+  assert.deepEqual(requests[requests.length - 1], { sourceId: "jukebox", path: "/api/playback", body: { action: "pause" } });
+});
+
+test("the HTTP playback port reads isPlaying and treats errors as not playing", async () => {
+  const playing = createHttpPlaybackPort(async () => new Response(JSON.stringify({ isPlaying: true }), { status: 200 }));
+  assert.equal(await playing.isPlaying("cd"), true);
+  const failing = createHttpPlaybackPort(async () => new Response("", { status: 500 }));
+  assert.equal(await failing.isPlaying("cd"), false);
+  const throwing = createHttpPlaybackPort(async () => {
+    throw new Error("ECONNREFUSED");
+  });
+  assert.equal(await throwing.isPlaying("cd"), false);
 });

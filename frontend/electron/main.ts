@@ -5,7 +5,11 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { createUdpProbe } from './udp-probe'
 import { watchDevArtifacts } from './dev-watch'
-import { EntertainmentVolumeController, type EntertainmentVolumeState } from './entertainment-audio'
+import {
+  createHttpPlaybackPort,
+  EntertainmentVolumeController,
+  type EntertainmentVolumeState,
+} from './entertainment-audio'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -68,25 +72,7 @@ async function playbackFetch(sourceId: string, path: string, init?: RequestInit)
 }
 
 const entertainment = new EntertainmentVolumeController({
-  playback: {
-    isPlaying: async (sourceId) => {
-      try {
-        const response = await playbackFetch(sourceId, '/api/state')
-        if (!response.ok) return false
-        const body = (await response.json()) as { isPlaying?: unknown }
-        return body.isPlaying === true
-      } catch {
-        return false
-      }
-    },
-    send: async (sourceId, action) => {
-      await playbackFetch(sourceId, '/api/playback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
-      })
-    },
-  },
+  playback: createHttpPlaybackPort(playbackFetch),
   stepCallVolume: async (delta) => {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), PLAYBACK_TIMEOUT_MS)
