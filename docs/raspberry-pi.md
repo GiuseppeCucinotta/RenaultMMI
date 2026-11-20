@@ -114,6 +114,17 @@ See `AGENTS.md` §6 for the full environment-variable table.
 2. Install the packages above; check `bluetoothctl --version` ≥ 5.79 and `pipewire --version` ≥ 1.4.
 3. Apply the BlueZ override and the WirePlumber drop-in; make sure oFono is absent.
 4. Pair a phone, play music (A2DP), then place a call and confirm the `msbc` codec.
-5. Bring up the CAN interface; replay `can-decoder/test/urbano.log` to check the decoder.
-6. Insert a CD and confirm `/dev/sr0` is detected.
-7. Install the packaged app and enable it to start with the session.
+5. During that call, confirm the audio is linked **both ways**: the caller is heard on the car
+   speakers (phone → speakers) and hears the cabin microphone (cabin mic → phone). `pw-link -l`
+   should show the bluez5 HFP source linked to the output and the mic linked to the HFP
+   `Audio/Sink` uplink node.
+6. Confirm the mute survives SCO churn: press Mute while dialing (before the call connects) and
+   check the caller cannot hear the cabin once it does; end a muted call, then start a new one and
+   check the microphone is live again (WirePlumber may restore a route mute; the service re-applies
+   the published state when a call starts and whenever the SCO transport comes up).
+7. On Android, count the PBAP permission prompts on first pairing ("allow access to contacts and
+   call history"): it should be asked once and, once allowed, not again on reconnect. Record the
+   count per phone model if it is more.
+8. Bring up the CAN interface; replay `can-decoder/test/urbano.log` to check the decoder.
+9. Insert a CD and confirm `/dev/sr0` is detected.
+10. Install the packaged app and enable it to start with the session.
