@@ -173,10 +173,8 @@ export const en = {
     app: {
       favorites: "Favorites",
       recents: "Recents",
-      contacts: "Contacts",
       searchPlaceholder: "Search contacts",
       clearSearch: "Clear search",
-      closeSearch: "Close search",
       addFavorite: "Add a favorite",
       favoritesEmpty: "Star a contact to keep it one tap away.",
       recentsEmpty: "No recent calls.",

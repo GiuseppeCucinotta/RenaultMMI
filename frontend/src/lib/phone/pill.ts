@@ -70,3 +70,12 @@ export function inCallFocus(calls: BluetoothCalls, selectedId: string | null): B
   if (ringing) return ringing;
   return pillCalls(calls).primary ?? list[0] ?? null;
 }
+
+/**
+ * The call the in-call screen's End and Mute act on: the call in use, even while
+ * a second call is ringing and holds the centre focus (a waiting call has no
+ * `hangup`, so binding End to the focus would hide it).
+ */
+export function callInUse(calls: BluetoothCalls): BluetoothCall | null {
+  return pillCalls(calls).primary;
+}

@@ -162,7 +162,7 @@ export const it: Messages = {
       volumeUp: "Alza volume chiamata",
       state: {
         incoming: "Chiamata in arrivo",
-        waiting: "In attesa",
+        waiting: "Avviso di chiamata",
         dialing: "Chiamata in corso…",
         alerting: "Squilla…",
         active: "Attiva",
@@ -175,10 +175,8 @@ export const it: Messages = {
     app: {
       favorites: "Preferiti",
       recents: "Recenti",
-      contacts: "Contatti",
       searchPlaceholder: "Cerca contatti",
       clearSearch: "Cancella ricerca",
-      closeSearch: "Chiudi ricerca",
       addFavorite: "Aggiungi un preferito",
       favoritesEmpty: "Aggiungi una stella a un contatto per averlo a portata di tocco.",
       recentsEmpty: "Nessuna chiamata recente.",

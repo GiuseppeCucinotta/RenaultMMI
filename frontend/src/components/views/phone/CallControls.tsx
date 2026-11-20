@@ -16,6 +16,8 @@ import type { BluetoothCall, CallAction, CallActionRequest } from "@/types/bluet
 
 interface CallControlsProps {
   call: BluetoothCall;
+  /** The call being talked on; Mute is offered while it can be hung up. */
+  inUse: BluetoothCall | null;
   muted: boolean;
   /** `calls.canDial`: offers "Add call". */
   canDial: boolean;
@@ -25,12 +27,12 @@ interface CallControlsProps {
 }
 
 /**
- * The in-call buttons, strictly from `call.actions` (design §6.3) plus mute and
- * "Add call" when `canDial`. Never works out a multi-call rule itself.
+ * The in-call buttons, strictly from `call.actions` (design §6.3) plus mute (for
+ * the call in use, from its own actions) and "Add call" when `canDial`. Never works out a multi-call rule itself.
  * `hangup` is not here: the in-call screen renders it as the red End button
  * beside the volume, from the same `actions`.
  */
-export function CallControls({ call, muted, canDial, onAction, onOpenKeypad }: CallControlsProps) {
+export function CallControls({ call, inUse, muted, canDial, onAction, onOpenKeypad }: CallControlsProps) {
   const { t } = useI18n();
   const has = (action: CallAction) => call.actions.includes(action);
   const send = (action: CallActionRequest["action"]) => onAction({ action, callId: call.id });
@@ -61,11 +63,11 @@ export function CallControls({ call, muted, canDial, onAction, onOpenKeypad }: C
           <Phone className="size-6" />
         </ControlButton>
       )}
-      {has("hangup") && (
+      {inUse !== null && inUse.actions.includes("hangup") && (
         <ControlButton
           label={t(muted ? "phone.call.unmute" : "phone.call.mute")}
           pressed={muted}
-          onClick={() => send(muted ? "unmute" : "mute")}
+          onClick={() => onAction({ action: muted ? "unmute" : "mute", callId: inUse.id })}
         >
           {muted ? <MicOff className="size-6" /> : <Mic className="size-6" />}
         </ControlButton>

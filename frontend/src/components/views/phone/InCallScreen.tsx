@@ -9,7 +9,7 @@ import { useNow } from "@/hooks/useNow";
 import { useI18n } from "@/i18n";
 import { focusSiblingOnArrow } from "@/lib/phone/arrow-focus";
 import { callerInitials, formatCallDuration } from "@/lib/phone/format";
-import { inCallFocus } from "@/lib/phone/pill";
+import { callInUse, inCallFocus } from "@/lib/phone/pill";
 import { cn } from "@/lib/utils";
 import type { BluetoothCall, BluetoothCalls, CallActionRequest, Contact } from "@/types/bluetooth";
 import { CallControls } from "./CallControls";
@@ -21,8 +21,8 @@ interface InCallScreenProps {
   /** For the keypad's unique match while adding a call. */
   contacts: Contact[];
   onAction: (req: CallActionRequest) => Promise<void>;
-  /** "Add call": dial through the same guard as the rest of the app. */
-  onDial: (number: string) => void;
+  /** "Add call": dial through the same guard as the rest of the app; false = refused. */
+  onDial: (number: string) => boolean;
 }
 
 const isTimed = (call: BluetoothCall) =>
@@ -31,13 +31,16 @@ const isTimed = (call: BluetoothCall) =>
 /**
  * Replaces the main screen while any call exists (design §7.3): the call list on
  * the left, the focused call and its controls in the centre, the call volume and
- * the red End on the right.
+ * the red End (for the call in use) on the right.
  */
 export function InCallScreen({ calls, contacts, onAction, onDial }: InCallScreenProps) {
   const { t } = useI18n();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [keypad, setKeypad] = useState<{ mode: "dtmf" | "dial"; callId: string } | null>(null);
   const focus = inCallFocus(calls, selectedId);
+  // End and Mute act on the call being talked on, even while a waiting call
+  // holds the centre (a waiting call has no `hangup`).
+  const inUse = callInUse(calls);
   // Tones belong to one call: the keypad closes if that call ends.
   const openKeypad =
     keypad && (keypad.mode === "dial" || calls.calls.some((call) => call.id === keypad.callId))
@@ -92,6 +95,7 @@ export function InCallScreen({ calls, contacts, onAction, onDial }: InCallScreen
             </div>
             <CallControls
               call={focus}
+              inUse={inUse}
               muted={calls.muted}
               canDial={calls.canDial}
               onAction={(req) => {
@@ -109,10 +113,10 @@ export function InCallScreen({ calls, contacts, onAction, onDial }: InCallScreen
         volume={calls.volume}
         onAction={onAction}
         end={
-          focus && focus.actions.includes("hangup") ? (
+          inUse && inUse.actions.includes("hangup") ? (
             <button
               type="button"
-              onClick={() => send({ action: "hangup", callId: focus.id })}
+              onClick={() => send({ action: "hangup", callId: inUse.id })}
               className="flex h-16 w-full items-center justify-center gap-3 rounded-2xl bg-red-600 text-base font-semibold uppercase tracking-[0.16em] text-white transition-colors active:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
             >
               <PhoneOff className="size-6" />
@@ -130,8 +134,8 @@ export function InCallScreen({ calls, contacts, onAction, onDial }: InCallScreen
             contacts={contacts}
             canDial={calls.canDial}
             onDial={(number) => {
-              onDial(number);
-              setKeypad(null);
+              // A refused dial keeps the keypad and the typed number up.
+              if (onDial(number)) setKeypad(null);
             }}
             onTone={(digits) => send({ action: "dtmf", callId: openKeypad.callId, digits })}
             onClose={() => setKeypad(null)}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { IDLE_BLUETOOTH_STATE } from "../src/data/bluetooth.mock";
 import { MOCK_CONTACTS } from "../src/data/phone.mock";
-import { inCallFocus } from "../src/lib/phone/pill";
+import { callInUse, inCallFocus } from "../src/lib/phone/pill";
 import { contactSections } from "../src/lib/phone/search";
 import type { BluetoothCall, BluetoothCalls, Contact } from "../src/types/bluetooth";
 
@@ -91,5 +91,23 @@ describe("inCallFocus", () => {
   it("otherwise shows the call in use rather than the held one", () => {
     const calls = withCalls("a", call("held", "h"), call("active", "a"));
     assert.equal(inCallFocus(calls, null)?.id, "a");
+  });
+});
+
+describe("callInUse", () => {
+  it("binds End and Mute to the active call while a second call is waiting", () => {
+    const calls = withCalls("a", call("active", "a"), call("waiting", "w"));
+    assert.equal(callInUse(calls)?.id, "a");
+    // The centre still focuses the ringing call; the two are deliberately different.
+    assert.equal(inCallFocus(calls, null)?.id, "w");
+  });
+
+  it("is the active call, not the held one, with two calls up", () => {
+    const calls = withCalls("a", call("held", "h"), call("active", "a"));
+    assert.equal(callInUse(calls)?.id, "a");
+  });
+
+  it("is null without calls", () => {
+    assert.equal(callInUse(base), null);
   });
 });

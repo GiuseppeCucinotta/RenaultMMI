@@ -47,15 +47,16 @@ export function PhoneView() {
 
   const canDial = state.calls.canDial;
   const dial = useCallback(
-    (number: string) => {
+    (number: string): boolean => {
       const trimmed = number.trim();
-      if (!trimmed) return;
+      if (!trimmed) return false;
       if (!canDial) {
         setNotice(t("phone.app.cannotDial"));
-        return;
+        return false;
       }
       setNotice(null);
       void callAction({ action: "dial", number: trimmed });
+      return true;
     },
     [callAction, canDial, t],
   );
@@ -132,9 +133,9 @@ export function PhoneView() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -12 }}
             transition={{ duration: reduceMotion ? 0 : 0.2 }}
-            className="absolute left-1/2 top-3 z-30 flex max-w-[48rem] -translate-x-1/2 items-center gap-3 rounded-2xl border border-red-400/40 bg-warm-950/95 py-2 pl-4 pr-2 shadow-[0_8px_32px_rgba(0,0,0,0.55)] backdrop-blur-md"
+            className="absolute left-1/2 top-3 z-30 flex max-w-[48rem] -translate-x-1/2 items-center gap-3 rounded-2xl border border-warm-400/60 bg-warm-950/95 py-2 pl-4 pr-2 shadow-[0_8px_32px_rgba(0,0,0,0.55)] backdrop-blur-md"
           >
-            <AlertCircle className="size-5 shrink-0 text-red-300" />
+            <AlertCircle className="size-5 shrink-0 text-warm-300" />
             <span className="min-w-0 truncate text-base text-warm-50">{shownNotice}</span>
             <button
               type="button"

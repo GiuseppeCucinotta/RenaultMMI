@@ -30,7 +30,8 @@ interface PhoneHomeProps {
   device: BluetoothDevice;
   calls: BluetoothCalls;
   phonebook: UsePhonebookResult;
-  onDial: (number: string) => void;
+  /** False when the dial was refused (the notice explains why). */
+  onDial: (number: string) => boolean;
   /** Shows a failure inline; nothing in the app fails silently. */
   onNotice: (message: string) => void;
   devicesPanel: DevicesPanelProps;
@@ -143,8 +144,8 @@ export function PhoneHome({ device, calls, phonebook, onDial, onNotice, devicesP
             contacts={phonebook.contacts}
             canDial={calls.canDial}
             onDial={(number) => {
-              setKeypadOpen(false);
-              onDial(number);
+              // A refused dial keeps the keypad and the typed number up.
+              if (onDial(number)) setKeypadOpen(false);
             }}
             onTone={() => undefined}
             onClose={() => setKeypadOpen(false)}
@@ -187,12 +188,11 @@ export function PhoneHome({ device, calls, phonebook, onDial, onNotice, devicesP
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  closeDevices();
-                  devicesPanel.onDisconnect();
-                }}
+                // The overlay stays up: success unmounts this screen, and a failure
+                // shows on the phone's row in the list.
+                onClick={devicesPanel.onDisconnect}
                 disabled={devicesPanel.busyDeviceId === device.id}
-                className="flex h-16 items-center justify-center gap-3 rounded-2xl border border-warm-500/30 bg-warm-900/60 text-base font-semibold uppercase tracking-[0.16em] text-warm-100 transition-colors active:bg-red-600/40 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500"
+                className="flex h-16 items-center justify-center gap-3 rounded-2xl border border-warm-500/30 bg-warm-900/60 text-base font-semibold uppercase tracking-[0.16em] text-warm-100 transition-colors active:bg-warm-800 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500"
               >
                 <Unplug className="size-6" />
                 {t("phone.app.disconnect")}
