@@ -8,3 +8,5 @@ compile_commands.json
 .npm-cache/
 *.tsbuildinfo
 .preview/
+.DS_Store
+.venv/

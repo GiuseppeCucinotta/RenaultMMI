@@ -1,0 +1,102 @@
+VERSION "1.0"
+
+NS_ :
+	NS_DESC_
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	CAT_DEF_
+	CAT_
+	FILTER
+	BA_DEF_DEF_
+	EV_DATA_
+	ENVVAR_DATA_
+	SGTYPE_
+	SGTYPE_VAL_
+	BA_DEF_SGTYPE_
+	BA_SGTYPE_
+	SIG_TYPE_REF_
+	VAL_TABLE_
+	SIG_GROUP_
+	SIG_VALTYPE_
+	SIG_VALTYPE_
+	BO_TX_BU_
+	BA_DEF_REL_
+	BA_REL_
+	BA_DEF_DEF_REL_
+	BU_SG_REL_
+	BU_EV_REL_
+	BU_BO_REL_
+	SG_MUL_VAL_
+
+BS_:
+
+BU_: Display Radio
+
+BO_ 169 SWC_COMMANDS: 8 Display
+ SG_ ISOTP_LEN : 0|8@1+ (1,0) [0|255] "" Radio
+ SG_ CMD_ID : 8|8@1+ (1,0) [0|255] "" Radio
+ SG_ INPUT_TYPE : 16|8@1+ (1,0) [0|255] "" Radio
+ SG_ BUTTON_CODE : 24|6@1+ (1,0) [0|63] "" Radio
+ SG_ FLAG_HOLD_OR_DIR : 30|1@1+ (1,0) [0|1] "" Radio
+
+BO_ 289 DISPLAY_TEXT_ISOTP: 8 Radio
+ SG_ ISOTP_PCI : 0|8@1+ (1,0) [0|255] "" Display
+ SG_ ISOTP_LEN_OR_DATA0 : 8|8@1+ (1,0) [0|255] "" Display
+ SG_ PAYLOAD_B2 : 16|8@1+ (1,0) [0|255] "" Display
+ SG_ PAYLOAD_B3 : 24|8@1+ (1,0) [0|255] "" Display
+ SG_ PAYLOAD_B4 : 32|8@1+ (1,0) [0|255] "" Display
+ SG_ PAYLOAD_B5 : 40|8@1+ (1,0) [0|255] "" Display
+ SG_ PAYLOAD_B6 : 48|8@1+ (1,0) [0|255] "" Display
+ SG_ PAYLOAD_B7 : 56|8@1+ (1,0) [0|255] "" Display
+
+BO_ 433 RADIO_DISPLAY_CTRL: 8 Radio
+ SG_ CTRL_BYTE0 : 0|8@1+ (1,0) [0|255] "" Display
+ SG_ CTRL_BYTE1 : 8|8@1+ (1,0) [0|255] "" Display
+ SG_ CTRL_BYTE2 : 16|8@1+ (1,0) [0|255] "" Display
+ SG_ CTRL_BYTE3 : 24|8@1+ (1,0) [0|255] "" Display
+ SG_ CTRL_BYTE4 : 32|8@1+ (1,0) [0|255] "" Display
+
+BO_ 449 DISPLAY_STATUS: 8 Display
+ SG_ STATUS_BYTE0 : 0|8@1+ (1,0) [0|255] "" Radio
+ SG_ STATUS_BYTE1 : 8|8@1+ (1,0) [0|255] "" Radio
+ SG_ STATUS_BYTE2 : 16|8@1+ (1,0) [0|255] "" Radio
+
+BO_ 975 DISPLAY_KEEPALIVE: 8 Display
+ SG_ STATE : 0|8@1+ (1,0) [0|255] "" Radio
+ SG_ SUBSTATE : 8|8@1+ (1,0) [0|255] "" Radio
+
+BO_ 991 RADIO_KEEPALIVE: 8 Radio
+ SG_ STATE : 0|8@1+ (1,0) [0|255] "" Display
+ SG_ SUBSTATE : 8|8@1+ (1,0) [0|255] "" Display
+
+BO_ 1193 SWC_ACK: 8 Radio
+ SG_ ACK_CODE : 0|8@1+ (1,0) [0|255] "" Display
+
+BO_ 1313 DISPLAY_TEXT_FC_ACK: 8 Display
+ SG_ PCI_OR_ACK : 0|8@1+ (1,0) [0|255] "" Radio
+ SG_ BLOCK_SIZE : 8|8@1+ (1,0) [0|255] "" Radio
+ SG_ ST_MIN : 16|8@1+ (1,0) [0|255] "" Radio
+
+BO_ 1457 RADIO_DISPLAY_CTRL_ACK: 8 Display
+ SG_ ACK_CODE : 0|8@1+ (1,0) [0|255] "" Radio
+
+BO_ 1473 DISPLAY_STATUS_ACK: 8 Radio
+ SG_ ACK_CODE : 0|8@1+ (1,0) [0|255] "" Display
+
+CM_ BO_ 169 "0x0A9: Steering wheel satellite controls (03 89 [type] [code] A3 A3 A3 A3) and SYN (70)";
+CM_ BO_ 289 "0x121: Radio to Display ISO-TP text/icons (25B text 76/7E 60 01, 28B icons+text 77/7F ...) and SYN (70)";
+CM_ BO_ 433 "0x1B1: Radio display enable (04 52 02 FF FF 81 81 81) and SYN (70)";
+CM_ BO_ 449 "0x1C1: Display ready/status (02 64 0F A3 A3 A3 A3 A3) and SYN (70)";
+CM_ BO_ 975 "0x3CF: Display wake poll (61 12 00) and 500ms heartbeat (69 00)";
+CM_ BO_ 991 "0x3DF: Radio wake/init (7A 01, 70 1A 12 00 00 00 00 01) and 500ms heartbeat (79 00)";
+CM_ BO_ 1193 "0x4A9: Radio ACK (74) for 0x0A9";
+CM_ BO_ 1313 "0x521: Display ISO-TP Flow Control (30 01 00) and ACK (74) for 0x121";
+CM_ BO_ 1457 "0x5B1: Display ACK (74) for 0x1B1";
+CM_ BO_ 1473 "0x5C1: Radio ACK (74) for 0x1C1";
+
+VAL_ 169 INPUT_TYPE 0 "BUTTON" 1 "WHEEL" ;
+VAL_ 169 BUTTON_CODE 0 "BOTTOM_MODE" 1 "SOURCE_DOWN_OR_WHEEL_STEP" 2 "SOURCE_UP" 3 "VOL_UP" 4 "VOL_DOWN" 5 "MUTE" ;
+VAL_ 975 STATE 97 "POLL_RADIO_61" 105 "HEARTBEAT_69" ;
+VAL_ 991 STATE 112 "INIT_70" 121 "HEARTBEAT_79" 122 "WAKE_7A" ;
