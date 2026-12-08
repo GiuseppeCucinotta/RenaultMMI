@@ -10,3 +10,4 @@ compile_commands.json
 .preview/
 .DS_Store
 .venv/
+__pycache__/

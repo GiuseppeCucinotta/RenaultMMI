@@ -39,7 +39,8 @@ BO_ 169 SWC_COMMANDS: 8 Display
  SG_ CMD_ID : 8|8@1+ (1,0) [0|255] "" Radio
  SG_ INPUT_TYPE : 16|8@1+ (1,0) [0|255] "" Radio
  SG_ BUTTON_CODE : 24|6@1+ (1,0) [0|63] "" Radio
- SG_ FLAG_HOLD_OR_DIR : 30|1@1+ (1,0) [0|1] "" Radio
+ SG_ FLAG_REPEAT_OR_DIR : 30|1@1+ (1,0) [0|1] "" Radio
+ SG_ FLAG_LONG_PRESS : 31|1@1+ (1,0) [0|1] "" Radio
 
 BO_ 289 DISPLAY_TEXT_ISOTP: 8 Radio
  SG_ ISOTP_PCI : 0|8@1+ (1,0) [0|255] "" Display
@@ -85,8 +86,8 @@ BO_ 1457 RADIO_DISPLAY_CTRL_ACK: 8 Display
 BO_ 1473 DISPLAY_STATUS_ACK: 8 Radio
  SG_ ACK_CODE : 0|8@1+ (1,0) [0|255] "" Display
 
-CM_ BO_ 169 "0x0A9: Steering wheel satellite controls (03 89 [type] [code] A3 A3 A3 A3) and SYN (70)";
-CM_ BO_ 289 "0x121: Radio to Display ISO-TP text/icons (25B text 76/7E 60 01, 28B icons+text 77/7F ...) and SYN (70)";
+CM_ BO_ 169 "0x0A9: Steering wheel satellite controls (03 89 [type] [code] A3..A3). Bit6 (+0x40)=repeat/wheel-up, Bit7 (+0x80)=single long-press (0x81/0x82/0x85 ignored by radio in AUX). Active only when radio is powered ON.";
+CM_ BO_ 289 "0x121: Radio->Display ISO-TP text/icons/menu. Single-line LOC=0x01; 5-slot Menu ICON_B3=0xFE, LOC=0x80|(idx<<2)|sel (commits on idx=4 / 0x90), exit with 0x7F..FF 60 01.";
 CM_ BO_ 433 "0x1B1: Radio display enable (04 52 02 FF FF 81 81 81) and SYN (70)";
 CM_ BO_ 449 "0x1C1: Display ready/status (02 64 0F A3 A3 A3 A3 A3) and SYN (70)";
 CM_ BO_ 975 "0x3CF: Display wake poll (61 12 00) and 500ms heartbeat (69 00)";

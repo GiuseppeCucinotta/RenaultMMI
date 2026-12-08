@@ -759,9 +759,12 @@ def decode_swc(data):
         kind, code = data[2], data[3]
         if (kind, code) in SWC_BUTTONS:
             return SWC_BUTTONS[(kind, code)]
+        if kind == 0x00 and (code & 0x80):
+            base = SWC_BUTTONS.get((0x00, code & 0x3F), "0x%02X" % (code & 0x3F))
+            return "%s (LONG)" % base
         if kind == 0x00 and (code & 0x40):
             base = SWC_BUTTONS.get((0x00, code & 0x3F), "0x%02X" % (code & 0x3F))
-            return "%s (hold/rilascio)" % base
+            return "%s (REPEAT)" % base
         return "tipo=%02X codice=%02X" % (kind, code)
     if data[:1] == b"\x70":
         return "SYN"
@@ -853,42 +856,69 @@ def _make_frame(can_id, data):
     return Frame(time.time(), can_id, False, False, bytes(data))
 
 
-def _send_isotp_121(bus, payload, rx_log):
-    """Invia un messaggio ISO-TP su 0x121 attendendo il Flow Control 0x521."""
-    total = len(payload)
-    # First Frame
-    ff = bytes([0x10 | ((total >> 8) & 0x0F), total & 0xFF]) + payload[:6]
-    bus.send(_make_frame(0x121, ff))
-    offset = 6
-    seq = 1
-    while offset < total:
-        # Attendi 521 Flow Control (30 ..) fino a 120 ms
-        deadline = time.time() + 0.12
-        got_fc = False
-        while time.time() < deadline:
-            for rx in bus.poll(0.01):
-                rx_log.append(rx)
-                if rx.can_id == 0x521 and rx.data[:1] == b"\x30":
-                    got_fc = True
-                    break
-                if rx.can_id == 0x0A9:
-                    bus.send(_make_frame(0x4A9, b"\x74\x81\x81\x81\x81\x81\x81\x81"))
-                elif rx.can_id == 0x1C1:
-                    bus.send(_make_frame(0x5C1, b"\x74\x81\x81\x81\x81\x81\x81\x81"))
-            if got_fc:
-                break
-        chunk = payload[offset:offset + 7]
-        cf = bytes([0x20 | (seq & 0x0F)]) + chunk + bytes([0x81] * (7 - len(chunk)))
-        bus.send(_make_frame(0x121, cf))
-        offset += 7
-        seq = (seq + 1) & 0x0F
-    # Breve attesa per ACK 521 (74)
-    deadline = time.time() + 0.1
-    while time.time() < deadline:
-        for rx in bus.poll(0.01):
+def _send_isotp_121(bus, payload, rx_log, ack_swc=True, retries=2):
+    """Invia un messaggio ISO-TP su 0x121 attendendo FC (30) e ACK (74) su 0x521, con retry."""
+    for attempt in range(retries + 1):
+        # Svuota eventuali 521 residui rimasti nel buffer seriale
+        for rx in bus.poll(0.001):
             rx_log.append(rx)
-            if rx.can_id == 0x521 and rx.data[:1] == b"\x74":
+
+        total = len(payload)
+        ff = bytes([0x10 | ((total >> 8) & 0x0F), total & 0xFF]) + payload[:6]
+        bus.send(_make_frame(0x121, ff))
+        bus.ser.flush()
+        last_tx = time.time()
+
+        offset = 6
+        seq = 1
+        pending_fc = 0
+        got_ack = False
+        timed_out = False
+
+        def process_rx(rx):
+            nonlocal pending_fc, got_ack
+            rx_log.append(rx)
+            if rx.can_id == 0x521 and rx.data:
+                if rx.data[0] == 0x30:
+                    pending_fc += 1
+                elif rx.data[0] == 0x74:
+                    got_ack = True
+            elif ack_swc and rx.can_id == 0x0A9:
+                bus.send(_make_frame(0x4A9, b"\x74\x81\x81\x81\x81\x81\x81\x81"))
+            elif ack_swc and rx.can_id == 0x1C1:
+                bus.send(_make_frame(0x5C1, b"\x74\x81\x81\x81\x81\x81\x81\x81"))
+
+        while offset < total:
+            deadline = time.time() + 0.12
+            while pending_fc == 0 and time.time() < deadline:
+                for rx in bus.poll(0.001):
+                    process_rx(rx)
+            if pending_fc == 0:
+                timed_out = True
+                break
+            pending_fc -= 1
+            # Rispetta 2.5 ms minimi tra due TX seriali verso l'Arduino solo se non sono già trascorsi
+            elapsed = time.time() - last_tx
+            if elapsed < 0.0025:
+                time.sleep(0.0025 - elapsed)
+            chunk = payload[offset:offset + 7]
+            cf = bytes([0x20 | (seq & 0x0F)]) + chunk + bytes([0x81] * (7 - len(chunk)))
+            bus.send(_make_frame(0x121, cf))
+            bus.ser.flush()
+            last_tx = time.time()
+            offset += 7
+            seq = (seq + 1) & 0x0F
+
+        if not timed_out:
+            deadline = time.time() + 0.12
+            while not got_ack and time.time() < deadline:
+                for rx in bus.poll(0.001):
+                    process_rx(rx)
+            if got_ack:
                 return True
+
+        # Piccola pausa prima di ritentare il pacchetto
+        time.sleep(0.008)
     return False
 
 
@@ -1010,6 +1040,332 @@ def cmd_display(args):
     return 0
 
 
+def _build_menu_item_payload(cmd_byte, index, selected, label, icons=None):
+    loc = 0x80 | ((index & 0x0F) << 2) | (0x01 if selected else 0x00)
+    short_b = label[:8].ljust(8).encode("ascii", "replace")
+    long_b = label[:12].ljust(12).encode("ascii", "replace")
+    if icons is not None:
+        return bytes([cmd_byte]) + icons + bytes([0x60, loc]) + short_b + b"\x10" + long_b + b"\x00"
+    return bytes([cmd_byte, 0x60, loc]) + short_b + b"\x10" + long_b + b"\x00"
+
+
+def cmd_menu(args):
+    """Mostra un menu multi-riga a più livelli sul display, navigabile dal volante (0x0A9)."""
+    if args.items:
+        root_items = [it.encode("ascii", "replace").decode("ascii") for it in args.items[:8]]
+        submenus = {}
+    else:
+        root_items = ["SPOTIFY", "NAVIGATORE", "TELEFONO", "TELEMETRIA", "IMPOSTAZIONI"]
+        submenus = {
+            "SPOTIFY": ["PLAY / PAUSA", "BRANO SUCC.", "BRANO PREC.", "PLAYLIST", "< INDIETRO"],
+            "NAVIGATORE": ["VERSO CASA", "VERSO LAVORO", " CERCA...", "STOP GUIDA", "< INDIETRO"],
+            "TELEFONO": ["MAMMA", "MARCO", "UFFICIO", "ULTIME CHIAM", "< INDIETRO"],
+            "TELEMETRIA": ["RPM     2450", "VEL   82 KMH", "ACQUA   89 C", "BATTERIA 14V", "< INDIETRO"],
+            "IMPOSTAZIONI": ["LUMINOS  80%", "TEMA   NOTTE", "BT AUTO   ON", "INFO SISTEMA", "< INDIETRO"],
+        }
+
+    # Stack di navigazione: lista di [titolo_livello, lista_voci, indice_selezionato]
+    stack = [["MAIN", root_items, 0]]
+
+    def cur_level():
+        return stack[-1]
+
+    bus = Bus.open(args)
+    rx_seen = collections.Counter()
+    rx_log = []
+
+    def send_menu_full(selected_idx=None):
+        nonlocal menu_open
+        lvl_name, cur_items, cur_sel = cur_level()
+        if selected_idx is not None:
+            cur_sel = selected_idx
+            stack[-1][2] = cur_sel
+        t_start = time.time()
+        ack_swc = not args.no_handshake
+        all_ok = True
+        n0 = len(rx_log)
+        init_pkt = _build_menu_item_payload(
+            0x7F, cur_sel, True, cur_items[cur_sel], icons=b"\x59\x55\xFE")
+        ok0 = _send_isotp_121(bus, init_pkt, rx_log, ack_swc=ack_swc)
+        all_ok = all_ok and ok0
+        fc0 = sum(1 for r in rx_log[n0:] if r.can_id == 0x521)
+        print("  -> [%s] Voce [%d] %-12s (7F..FE 60 %02X, ACK: %s, 521:%d)" % (
+            lvl_name, cur_sel, cur_items[cur_sel], 0x81 | (cur_sel << 2),
+            "SI" if ok0 else "NO", fc0), flush=True)
+        time.sleep(0.002)
+        for idx, label in enumerate(cur_items):
+            if idx == cur_sel:
+                continue
+            ni = len(rx_log)
+            pkt = _build_menu_item_payload(0x76, idx, False, label)
+            ok_i = _send_isotp_121(bus, pkt, rx_log, ack_swc=ack_swc)
+            all_ok = all_ok and ok_i
+            fci = sum(1 for r in rx_log[ni:] if r.can_id == 0x521)
+            print("  -> [%s] Voce [%d] %-12s (76 60 %02X,     ACK: %s, 521:%d)" % (
+                lvl_name, idx, label, 0x80 | (idx << 2), "SI" if ok_i else "NO", fci), flush=True)
+            time.sleep(0.002)
+        for rx in rx_log:
+            rx_seen[rx.can_id] += 1
+        rx_log.clear()
+        dt_ms = (time.time() - t_start) * 1000.0
+        if all_ok:
+            menu_open = True
+        print("  -> Menu [%s] caricato in %.0f ms (completo: %s)" % (
+            lvl_name, dt_ms, "SI" if all_ok else "PARZIALE"), flush=True)
+        return all_ok
+
+    def select_item(selected_idx):
+        lvl_name, cur_items, _ = cur_level()
+        stack[-1][2] = selected_idx
+        t_s = time.time()
+        pkt = _build_menu_item_payload(0x7E, selected_idx, True, cur_items[selected_idx])
+        acked = _send_isotp_121(bus, pkt, rx_log, ack_swc=(not args.no_handshake))
+        for rx in rx_log:
+            rx_seen[rx.can_id] += 1
+        rx_log.clear()
+        print("  -> [%s] Cursore su [%d] %-12s (%.0f ms, ACK: %s)" % (
+            lvl_name, selected_idx, cur_items[selected_idx],
+            (time.time() - t_s) * 1000.0, "SI" if acked else "NO"), flush=True)
+
+    menu_open = False
+    need_redraw_at = 0.0
+    last_toggle_ts = 0.0
+
+    def close_menu_to_aux(reason="manuale"):
+        nonlocal menu_open
+        pkt = b"\x7F\x59\x55\xFF\x60\x01" + b"AUX     " + b"\x10" + b"AUX         " + b"\x00"
+        ok = _send_isotp_121(bus, pkt, rx_log, ack_swc=(not args.no_handshake), retries=3)
+        for rx in rx_log:
+            rx_seen[rx.can_id] += 1
+        rx_log.clear()
+        if ok:
+            menu_open = False
+            print("  -> Menu CHIUSO [%s] -> AUX (ACK: SI)" % reason, flush=True)
+        else:
+            print("  -> ATTENZIONE: chiusura menu [%s] non confermata (ACK: NO), resta aperto!" % reason,
+                  flush=True)
+        return ok
+
+    def handle_rx(rx):
+        nonlocal menu_open, need_redraw_at, last_toggle_ts
+        rx_seen[rx.can_id] += 1
+        # Rileva quando la radio riscrive "AUX" (sia formato 25B 10 19 ... AUX sia 28B 21 AUX ...)
+        if args.no_handshake and menu_open and rx.can_id == 0x121 and len(rx.data) >= 8:
+            is_aux_25 = (rx.data[:2] == b"\x10\x19" and rx.data[5:8] == b"AUX")
+            is_aux_28 = (rx.data[0] == 0x21 and rx.data[1:4] == b"AUX")
+            if is_aux_25 or is_aux_28:
+                need_redraw_at = time.time() + 0.18
+        if rx.can_id == 0x0A9:
+            if not args.no_handshake:
+                bus.send(_make_frame(0x4A9, b"\x74\x81\x81\x81\x81\x81\x81\x81"))
+            if rx.data[:1] == b"\x70":
+                print("  <- VOLANTE SYN (0A9: 70 -> ACK 4A9: 74)", flush=True)
+                return
+            btn = decode_swc(rx.data)
+            print("  <- VOLANTE: %s" % btn, flush=True)
+            if len(rx.data) >= 4 and rx.data[0] == 0x03 and rx.data[1] == 0x89:
+                kind, code = rx.data[2], rx.data[3]
+                now = time.time()
+                if not menu_open:
+                    if kind == 0x00 and code == 0x85 and (now - last_toggle_ts) > 0.4:
+                        last_toggle_ts = now
+                        send_menu_full()
+                        print("  -> Menu RIAPERTO su [%s] %s" % (
+                            cur_level()[0], cur_level()[1][cur_level()[2]]), flush=True)
+                    return
+                lvl_name, cur_items, cur_sel = cur_level()
+                if (kind, code) == (0x01, 0x01):      # SCROLL_DOWN
+                    select_item((cur_sel + 1) % len(cur_items))
+                elif (kind, code) == (0x01, 0x41):    # SCROLL_UP
+                    select_item((cur_sel - 1) % len(cur_items))
+                elif (kind, code) == (0x00, 0x82) and (now - last_toggle_ts) > 0.3:  # SOURCE_UP LONG = OK / ENTRA
+                    last_toggle_ts = now
+                    chosen = cur_items[cur_sel]
+                    if chosen == "< INDIETRO" and len(stack) > 1:
+                        stack.pop()
+                        send_menu_full()
+                    elif chosen in submenus:
+                        print("  >>> ENTRO IN SOTTOMENU: %s" % chosen, flush=True)
+                        stack.append([chosen, submenus[chosen], 0])
+                        send_menu_full(0)
+                    else:
+                        print("  *** AZIONE ESEGUITA: [%s] -> %s ***" % (lvl_name, chosen), flush=True)
+                elif (kind, code) == (0x00, 0x81) and (now - last_toggle_ts) > 0.35:  # SOURCE_DOWN LONG = BACK
+                    last_toggle_ts = now
+                    if len(stack) > 1:
+                        stack.pop()
+                        print("  <<< TORNO A MENU: %s" % cur_level()[0], flush=True)
+                        send_menu_full()
+                    else:
+                        close_menu_to_aux("back da root")
+                elif (kind, code) == (0x00, 0x85) and (now - last_toggle_ts) > 0.4:   # MUTE LONG = CHIUDI TUTTO
+                    last_toggle_ts = now
+                    stack[:] = [stack[0]]
+                    close_menu_to_aux("mute long")
+        elif rx.can_id == 0x1C1:
+            if not args.no_handshake:
+                bus.send(_make_frame(0x5C1, b"\x74\x81\x81\x81\x81\x81\x81\x81"))
+
+    def pump(duration):
+        end = time.time() + duration
+        while time.time() < end:
+            for rx in bus.poll(0.01):
+                handle_rx(rx)
+
+    print("Menu custom multi-livello (%d voci root): %s" % (
+        len(root_items), ", ".join(root_items)), flush=True)
+    try:
+        if not args.no_handshake:
+            bus.send(_make_frame(0x3DF, b"\x7A\x01\x81\x81\x81\x81\x81\x81"))
+            bus.send(_make_frame(0x3DF, b"\x79\x00\x81\x81\x81\x81\x81\x81"))
+            pump(0.02)
+            bus.send(_make_frame(0x3DF, b"\x70\x1A\x12\x00\x00\x00\x00\x01"))
+            pump(0.04)
+            bus.send(_make_frame(0x3DF, b"\x70\x1A\x12\x00\x00\x00\x00\x01"))
+            pump(0.04)
+            bus.send(_make_frame(0x121, b"\x70\x81\x81\x81\x81\x81\x81\x81"))
+            bus.send(_make_frame(0x1B1, b"\x70\x81\x81\x81\x81\x81\x81\x81"))
+            pump(0.35)
+            bus.send(_make_frame(0x1B1, b"\x04\x52\x02\xFF\xFF\x81\x81\x81"))
+            pump(0.05)
+            boot_pkt = b"\x7F\x55\x55\xFF\x60\x01" + b"MMI     " + b"\x10" + b"MMI READY   " + b"\x00"
+            ok_boot = _send_isotp_121(bus, boot_pkt, rx_log, ack_swc=True)
+            print("-> Boot display 'MMI READY' (ACK: %s)" % ("SI" if ok_boot else "NO"), flush=True)
+            pump(0.5)
+
+        send_menu_full()
+        print("-> Menu inviato! Voce attiva: [0] %s" % root_items[0], flush=True)
+
+        start = time.time()
+        next_hb = start + 0.5
+        while True:
+            now = time.time()
+            if args.seconds and (now - start) >= args.seconds:
+                break
+            if not args.no_handshake and now >= next_hb:
+                bus.send(_make_frame(0x3DF, b"\x79\x00\x81\x81\x81\x81\x81\x81"))
+                next_hb = now + 0.5
+            if need_redraw_at and now >= need_redraw_at:
+                need_redraw_at = 0.0
+                if menu_open:
+                    print("  -> Ripristino menu dopo overlay volume...", flush=True)
+                    send_menu_full()
+            pump(0.03)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if menu_open and args.no_handshake:
+            try:
+                close_menu_to_aux("uscita script")
+            except Exception:
+                pass
+        bus.close()
+
+    summary = ", ".join("%03X:%d" % (k, v) for k, v in sorted(rx_seen.items()))
+    print("Fine menu. Frame inviati: %d | Ricevuti: %s" % (bus.sent, summary or "nessuno"))
+    return 0
+
+
+def cmd_glyphs(args):
+    """Esplora i caratteri/icone speciali del font interno usando la rotellina al volante."""
+    # Tutti i byte non-ASCII stampabili (esclusi 0x00 terminatore e 0x10 separatore corto/lungo)
+    codes = [c for c in list(range(0x01, 0x20)) + list(range(0x7F, 0x100)) if c != 0x10]
+    pages = [codes[i:i + 4] for i in range(0, len(codes), 4)]
+    page_idx = 0
+    starred = []
+
+    bus = Bus.open(args)
+    rx_seen = collections.Counter()
+    rx_log = []
+
+    def show_page(idx, is_init=False):
+        grp = pages[idx]
+        # Formato 12 byte: "07-0A: " (7B) + 4 glifi (4B) + " " (1B) = 12 byte esatti
+        prefix = ("%02X-%02X: " % (grp[0], grp[-1])).encode("ascii")
+        glyph_bytes = bytes(grp).ljust(4, b" ")
+        long_b = (prefix + glyph_bytes + b" ")[:12]
+        short_b = ("%02X:" % grp[0]).encode("ascii") + glyph_bytes + b" "
+        short_b = short_b[:8].ljust(8, b" ")
+        if is_init:
+            pkt = b"\x7F\x55\x55\xFF\x60\x01" + short_b + b"\x10" + long_b + b"\x00"
+        else:
+            pkt = b"\x7E\x60\x01" + short_b + b"\x10" + long_b + b"\x00"
+        ok = _send_isotp_121(bus, pkt, rx_log, ack_swc=(not args.no_handshake))
+        for rx in rx_log:
+            rx_seen[rx.can_id] += 1
+        rx_log.clear()
+        hex_list = " ".join("0x%02X" % c for c in grp)
+        print("  Pagina %2d/%d -> [%s]  (ACK: %s)" % (
+            idx + 1, len(pages), hex_list, "SI" if ok else "NO"), flush=True)
+
+    def handle_rx(rx):
+        nonlocal page_idx
+        rx_seen[rx.can_id] += 1
+        if rx.can_id == 0x0A9:
+            if not args.no_handshake:
+                bus.send(_make_frame(0x4A9, b"\x74\x81\x81\x81\x81\x81\x81\x81"))
+            if len(rx.data) >= 4 and rx.data[0] == 0x03 and rx.data[1] == 0x89:
+                kind, code = rx.data[2], rx.data[3]
+                if (kind, code) == (0x01, 0x01):      # SCROLL_DOWN = pagina avanti
+                    page_idx = (page_idx + 1) % len(pages)
+                    show_page(page_idx)
+                elif (kind, code) == (0x01, 0x41):    # SCROLL_UP = pagina indietro
+                    page_idx = (page_idx - 1) % len(pages)
+                    show_page(page_idx)
+                elif kind == 0x00 and (code & 0x80):  # Qualsiasi LONG press = segna preferita!
+                    grp = pages[page_idx]
+                    tag = " ".join("0x%02X" % c for c in grp)
+                    starred.append(tag)
+                    print("  *** SALVATA PAGINA %d: [%s] ***" % (page_idx + 1, tag), flush=True)
+        elif rx.can_id == 0x1C1 and not args.no_handshake:
+            bus.send(_make_frame(0x5C1, b"\x74\x81\x81\x81\x81\x81\x81\x81"))
+
+    def pump(duration):
+        end = time.time() + duration
+        while time.time() < end:
+            for rx in bus.poll(0.01):
+                handle_rx(rx)
+
+    print("Font Explorer: %d pagine da 4 simboli (rotellina = scorri, LONG press = segna pagina)"
+          % len(pages), flush=True)
+    try:
+        if not args.no_handshake:
+            bus.send(_make_frame(0x3DF, b"\x7A\x01\x81\x81\x81\x81\x81\x81"))
+            bus.send(_make_frame(0x3DF, b"\x79\x00\x81\x81\x81\x81\x81\x81"))
+            pump(0.02)
+            bus.send(_make_frame(0x3DF, b"\x70\x1A\x12\x00\x00\x00\x00\x01"))
+            pump(0.04)
+            bus.send(_make_frame(0x3DF, b"\x70\x1A\x12\x00\x00\x00\x00\x01"))
+            pump(0.04)
+            bus.send(_make_frame(0x121, b"\x70\x81\x81\x81\x81\x81\x81\x81"))
+            bus.send(_make_frame(0x1B1, b"\x70\x81\x81\x81\x81\x81\x81\x81"))
+            pump(0.35)
+            bus.send(_make_frame(0x1B1, b"\x04\x52\x02\xFF\xFF\x81\x81\x81"))
+            pump(0.05)
+
+        show_page(page_idx, is_init=True)
+        start = time.time()
+        next_hb = start + 0.5
+        while True:
+            now = time.time()
+            if args.seconds and (now - start) >= args.seconds:
+                break
+            if not args.no_handshake and now >= next_hb:
+                bus.send(_make_frame(0x3DF, b"\x79\x00\x81\x81\x81\x81\x81\x81"))
+                next_hb = now + 0.5
+            pump(0.03)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        bus.close()
+
+    if starred:
+        print("Pagine segnate come interessanti:")
+        for s in starred:
+            print("  * %s" % s)
+    return 0
+
+
 # --------------------------------------------------------------------------
 # Riga di comando
 # --------------------------------------------------------------------------
@@ -1110,6 +1466,24 @@ def build_parser():
     p.add_argument("--seconds", type=float, default=12.0,
                    help="secondi di mantenimento keep-alive (default 12, 0 = infinito)")
     p.set_defaults(func=cmd_display)
+
+    p = sub.add_parser("menu", parents=[common],
+                       help="mostra un menu multi-riga nativo sul display navigabile dal volante")
+    p.add_argument("items", nargs="*",
+                   help="voci del menu (default: SPOTIFY NAVIGATORE TELEFONO TELEMETRIA IMPOSTAZIONI)")
+    p.add_argument("--no-handshake", action="store_true",
+                   help="non simulare 3DF/1B1 (usa quando la radio è già accesa su AUX)")
+    p.add_argument("--seconds", type=float, default=20.0,
+                   help="durata in secondi (default 20, 0 = infinito)")
+    p.set_defaults(func=cmd_menu)
+
+    p = sub.add_parser("glyphs", parents=[common],
+                       help="esplora tutte le icone/simboli del font interno con la rotellina")
+    p.add_argument("--no-handshake", action="store_true",
+                   help="usa con radio già accesa su AUX")
+    p.add_argument("--seconds", type=float, default=45.0,
+                   help="durata in secondi (default 45, 0 = infinito)")
+    p.set_defaults(func=cmd_glyphs)
 
     return parser
 

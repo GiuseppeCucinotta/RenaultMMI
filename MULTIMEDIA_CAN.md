@@ -1,6 +1,6 @@
 # Renault Grand Modus — Original Multimedia CAN Bus Reference
 
-Technical reference for the factory **Renault Update List** head unit and the **integrated digital instrument cluster** (driven by a **Micronas CDC 3207G** ARM7TDMI MCU) on the Renault Grand Modus, verified via live bus captures (`tools/*.log`) and documented in `backend/grand_modus_multimedia.dbc`.
+Technical reference for the factory **Renault Update List** head unit and the **integrated digital instrument cluster** on the Renault Grand Modus, verified via live bus captures (`tools/*.log`) and documented in `backend/grand_modus_multimedia.dbc`.
 
 *(Note: although the Grand Modus integrates the radio text area into the central instrument cluster rather than using a standalone AFFA2++ unit, the CDC 3207G firmware speaks the same Renault Update List multimedia CAN protocol.)*
 
@@ -48,19 +48,23 @@ When ignition is ON, the display is powered (showing clock and outside temperatu
 
 Format: `03 89 [TYPE] [CODE] A3 A3 A3 A3` (ISO-TP single frame, 3 bytes). Radio must ACK with `4A9: 74 81 81 81 81 81 81 81`.
 
-| Control | `TYPE` (Byte 2) | `CODE` (Byte 3) | Notes |
-| :--- | :---: | :---: | :--- |
-| **Source DOWN** | `0x00` | `0x01` | Switches audio source |
-| **Source UP** | `0x00` | `0x02` | Switches audio source |
-| **Volume +** | `0x00` | `0x03` | `+0x40` (`0x43`) on hold/release |
-| **Volume −** | `0x00` | `0x04` | `+0x40` (`0x44`) on hold/release |
-| **Mute** | `0x00` | `0x05` | Toggles mute/pause |
-| **Scroll DOWN** | `0x01` | `0x01` | 1 wheel step down |
-| **Scroll UP** | `0x01` | `0x41` | 1 wheel step up (bit 6 = direction) |
+*(Hardware note: the steering wheel satellite matrix converter only transmits `0x0A9` when the head unit is powered ON.)*
+
+| Control | `TYPE` | Short Press | Hold / Long Press | Behavior in `AUX` Mode |
+| :--- | :---: | :---: | :---: | :--- |
+| **Source DOWN** | `0x00` | `0x01` | **`0x81`** (`+0x80`, single event) | Short switches source; **long press is ignored by radio** |
+| **Source UP** | `0x00` | `0x02` | **`0x82`** (`+0x80`, single event) | Short switches source; **long press is ignored by radio** |
+| **Volume +** | `0x00` | `0x03` | **`0x43`** (`+0x40`, 200 ms repeat) | Adjusts amplifier volume & shows `"VOLUME XX"` for ~2 s |
+| **Volume −** | `0x00` | `0x04` | **`0x44`** (`+0x40`, 200 ms repeat) | Adjusts amplifier volume & shows `"VOLUME XX"` for ~2 s |
+| **Mute** | `0x00` | `0x05` | **`0x85`** (`+0x80`, single event) | Short toggles `"PAUSE"`; **long press is ignored by radio** |
+| **Scroll DOWN** | `0x01` | `0x01` | — | **Completely ignored by radio in `AUX`** |
+| **Scroll UP** | `0x01` | `0x41` | — | **Completely ignored by radio in `AUX`** |
+
+Because the factory head unit completely ignores **`01 01`**, **`01 41`**, **`00 81`**, **`00 82`**, and **`00 85`** while in `AUX`, all 5 inputs can be used directly by RenaultMMI with zero bus conflicts (no physical CAN bridge required).
 
 ---
 
-## 5. Display Text & Icons (`0x121` ↔ `0x521`)
+## 5. Display Text, Icons & Internal Font (`0x121` ↔ `0x521`)
 
 Messages use **ISO-TP multi-frame** transport with strict single-frame Flow Control (`521: 30 01 00` after each frame, followed by `521: 74` ACK at completion).
 
@@ -75,22 +79,45 @@ Two payload formats are used:
   ```
 
 Field details:
-- **`<12-char long>`** (ASCII, space-padded) is rendered on the dot-matrix display; `<8-char short>` is kept for legacy segment displays.
+- **`<12-char long>`** (space-padded) is rendered on the dot-matrix cluster display (supports uppercase, **lowercase**, and ~80 custom glyphs/icons across `0x01..0x1F` and `0x7F..0xAF`, including directional arrows `0x07` ↓, `0x08` ↑, `0x09` →, `0x0A` ←; `0x00` and `0x10` are reserved delimiters).
 - **`PRESET`**: `0x60` = none, `0x71..0x76` = preset `1..6`.
-- **`ICON_B1..B3`**: Default `55 55 FF` (all off). `ICON_B1` controls the native RDS/status icons (e.g. `NEWS`, `AF`, `i-TRAFFIC`) using 2-bit pairs (`01` off, `10` on).
-- **Persistence:** The display holds the last received `0x121` text indefinitely until overwritten or power-cycled.
+- **`ICON_B1..B3`**: Default `55 55 FF` (or `59 55 FF` in AUX). `ICON_B1` controls RDS/status icons (`NEWS`, `AF`, `i-TRAFFIC`) via 2-bit pairs (`01` off, `10` on). `ICON_B3` bit 0 toggles single-line mode (`0xFF`) vs multi-row menu mode (`0xFE`).
+- **Persistence:** The display holds the last received state indefinitely until overwritten or power-cycled.
+- **Common head-unit source strings (`<12-char long>`):** `"AUX         "`, `"   PAUSE    "`, `"VOLUME 12   "`, `"RADIO FM    "`, `"MONO CD     "` (CD loading), `"CD   TR 01  "` (CD track playback), `"  ERROR CD  "`.
 
 ---
 
-## 6. CLI Tooling (`tools/cantool.py`)
+## 6. Native Multi-Row Menu Mode (`LOC = 0x80..0x91`)
+
+The Micronas CDC 3207G firmware includes a built-in **5-slot multi-row menu renderer** triggered via `ICON_B3 = 0xFE` and `LOC`:
+
+```text
+LOC = 0x80 | (slot_index << 2) | (1 if selected else 0)   # slots 0..4 -> 0x80, 0x84, 0x88, 0x8C, 0x90
+```
+
+1. **Opening / populating a menu (all 5 slots required to commit):**
+   - Send the **currently selected slot** first using the 28-byte packet: `7F 59 55 FE 60 [0x81 | (sel << 2)] <short> 0x10 <long> 0x00`.
+   - Send the remaining **4 unselected slots** (`0..4`) using 25-byte packets: `76 60 [0x80 | (idx << 2)] <short> 0x10 <long> 0x00`.
+   - **Commit rule:** The cluster buffers incoming rows invisibly and renders the menu window **only after slot 4 (`0x90`/`0x91`, bit `0x10` set) is acknowledged (`521: 74`)**. On direct CAN/SPI the full 5-item load takes ~40 ms.
+2. **Moving the cursor:** Send a single 25-byte packet `7E 60 [0x81 | (new_sel << 2)] <short> 0x10 <long> 0x00` (~8 ms on CAN).
+3. **Submenus:** Push a new 5-item list onto a navigation stack in software and re-run step 1; pop on `SOURCE_DOWN (LONG)` (`0x81`).
+4. **Closing the menu:** Send `7F 59 55 FF 60 01 "AUX     " 0x10 "AUX         " 0x00` (`ICON_B3 = 0xFF`, `LOC = 0x01`) and verify `521: 74` ACK.
+5. **Volume overlay recovery:** In `AUX`, pressing `VOL+/−` causes the radio to display `"VOLUME XX"` and then emit `"AUX"` (`10 19 76 60 01 41 55 58 ...`). Detecting that `"AUX"` frame and re-sending step 1 after ~180 ms seamlessly restores the active menu.
+
+---
+
+## 7. CLI Tooling (`tools/cantool.py`)
 
 ```bash
 # Live human-readable decode (read-only)
 python3 tools/cantool.py decode
 
-# Offline decode of a captured log
-python3 tools/cantool.py decode --replay tools/test3_fm.log
+# Interactive multi-level custom menu while radio is ON in AUX
+python3 tools/cantool.py menu --no-handshake --seconds 0
 
-# Simulate head unit and write custom text (auto-scrolls if > 12 chars)
+# Interactive internal font / icon explorer (scroll with wheel, bookmark with any long press)
+python3 tools/cantool.py glyphs --no-handshake --seconds 0
+
+# Simulate head unit when radio is OFF (auto-scrolls if > 12 chars)
 python3 tools/cantool.py display "RENAULT MMI - CUSTOM TEXT" --icons 5555FF --seconds 0
 ```
