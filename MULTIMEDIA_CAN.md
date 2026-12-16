@@ -79,7 +79,9 @@ Two payload formats are used:
   ```
 
 Field details:
-- **`<12-char long>`** (space-padded) is rendered on the dot-matrix cluster display (supports uppercase, **lowercase**, and ~80 custom glyphs/icons across `0x01..0x1F` and `0x7F..0xAF`, including directional arrows `0x07` ↓, `0x08` ↑, `0x09` →, `0x0A` ←; `0x00` and `0x10` are reserved delimiters).
+- **`<12-char long>`** (space-padded) is rendered on the dot-matrix cluster display (`0x00` and `0x10` are reserved delimiters). Verified internal font ranges from live `cantool.py glyphs` scan:
+  - **`0x01..0x0F`, `0x11`, `0x16..0x1D`:** custom icons (tape/cassette symbols, directional arrows `0x07` ↓ / `0x08` ↑ / `0x09` → / `0x0A` ←, speakers, checkmark/tick, hollow & filled dots `○`/`●`).
+  - **`0x81..0x90`, `0x99..0x9C`, `0xA1..0xA4`, `0xB1..0xBC`, `0xE1..0xE4`, `0xF9..0xFC`:** extended symbols and **lowercase letters**.
 - **`PRESET`**: `0x60` = none, `0x71..0x76` = preset `1..6`.
 - **`ICON_B1..B3`**: Default `55 55 FF` (or `59 55 FF` in AUX). `ICON_B1` controls RDS/status icons (`NEWS`, `AF`, `i-TRAFFIC`) via 2-bit pairs (`01` off, `10` on). `ICON_B3` bit 0 toggles single-line mode (`0xFF`) vs multi-row menu mode (`0xFE`).
 - **Persistence:** The display holds the last received state indefinitely until overwritten or power-cycled.
