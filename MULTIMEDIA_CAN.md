@@ -101,8 +101,12 @@ LOC = 0x80 | (slot_index << 2) | (1 if selected else 0)   # slots 0..4 -> 0x80, 
    - **Commit rule:** The cluster buffers incoming rows invisibly and renders the menu window **only after slot 4 (`0x90`/`0x91`, bit `0x10` set) is acknowledged (`521: 74`)**. On direct CAN/SPI the full 5-item load takes ~40 ms.
 2. **Moving the cursor:** Send a single 25-byte packet `7E 60 [0x81 | (new_sel << 2)] <short> 0x10 <long> 0x00` (~8 ms on CAN).
 3. **Submenus:** Push a new 5-item list onto a navigation stack in software and re-run step 1; pop on `SOURCE_DOWN (LONG)` (`0x81`).
-4. **Closing the menu:** Send `7F 59 55 FF 60 01 "AUX     " 0x10 "AUX         " 0x00` (`ICON_B3 = 0xFF`, `LOC = 0x01`) and verify `521: 74` ACK.
-5. **Volume overlay recovery:** In `AUX`, pressing `VOL+/−` causes the radio to display `"VOLUME XX"` and then emit `"AUX"` (`10 19 76 60 01 41 55 58 ...`). Detecting that `"AUX"` frame and re-sending step 1 after ~180 ms seamlessly restores the active menu.
+4. **Live row updates:**
+   - Updating the **currently selected row** in place with `0x7E 60 [0x81|(sel<<2)]` (25-byte ISO-TP, identical to how the head unit updates `BASS`/`BALANCE`) is completely stable and keeps wheel scrolling responsive (~350–400 ms tick, `retries=0` on periodic ticks, ~400 ms cooldown after wheel input).
+   - **Known CDC 3207G limitation:** Repeatedly sending **`0x76`** (unselected row update) while a menu is already open destabilizes the cluster's internal cursor state and eventually freezes scrolling. Use `0x76` **only** during initial menu population; for live telemetry on the cluster, update only the selected row via `0x7E` (or reload the menu only when needed).
+5. **6-item menu note (`EXPERT`):** The factory `EXPERT` menu uses base `0xA0` (`A1, A4, A8, AC, B0, B4`, 6 items with `7F 55 55 FE 60 A1`), whereas custom injection on `0xA0` with `59 55 FE` did not commit on test — needs further verification before use in production (stick to the verified 5-slot `0x80..0x90` menu for now).
+6. **Closing the menu:** Send `7F 59 55 FF 60 01 "AUX     " 0x10 "AUX         " 0x00` (`ICON_B3 = 0xFF`, `LOC = 0x01`) and verify `521: 74` ACK.
+7. **Volume overlay recovery:** In `AUX`, pressing `VOL+/−` causes the radio to display `"VOLUME XX"` and then emit `"AUX"` (`10 19 76 60 01 41 55 58 ...`). Detecting that `"AUX"` frame and re-sending step 1 after ~180 ms seamlessly restores the active menu.
 
 ---
 
@@ -114,6 +118,9 @@ python3 tools/cantool.py decode
 
 # Interactive multi-level custom menu while radio is ON in AUX
 python3 tools/cantool.py menu --no-handshake --seconds 0
+
+# Live animated multi-row telemetry demo (RPM/VEL/CONS, round-robin + scroll cooldown)
+python3 tools/cantool.py telemetry --no-handshake
 
 # Interactive internal font / icon explorer (scroll with wheel, bookmark with any long press)
 python3 tools/cantool.py glyphs --no-handshake --seconds 0

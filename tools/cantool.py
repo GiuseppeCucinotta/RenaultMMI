@@ -1366,6 +1366,133 @@ def cmd_glyphs(args):
     return 0
 
 
+def cmd_telemetry(args):
+    """Demo cruscotto telemetria live multi-riga sul quadro strumenti (aggiorna RPM/VEL/CONS)."""
+    import math
+
+    bus = Bus.open(args)
+    rx_log = []
+    sel = 0
+    menu_open = True
+    need_redraw_at = 0.0
+
+    def labels(t):
+        r = int(900 + 3100 * (0.5 - 0.5 * math.cos(t * 0.9)))
+        v = int(130 * (0.5 - 0.5 * math.cos(t * 0.55)))
+        c = 4.1 + 4.2 * (0.5 - 0.5 * math.cos(t * 0.9))
+        temp = 86 + int(6 * (0.5 - 0.5 * math.cos(t * 0.25)))
+        return [
+            "RPM   %4d  " % r,
+            "VEL  %3d KMH" % v,
+            "ACQUA  %2d C " % temp,
+            "CONS  %3.1f L " % c,
+            "BATT 14.2 V ",
+        ]
+
+    def send_full(t):
+        ack_swc = not args.no_handshake
+        lbls = labels(t)
+        _send_isotp_121(
+            bus, _build_menu_item_payload(0x7F, sel, True, lbls[sel], icons=b"\x59\x55\xFE"),
+            rx_log, ack_swc=ack_swc)
+        for i in range(5):
+            if i == sel:
+                continue
+            time.sleep(0.002)
+            _send_isotp_121(
+                bus, _build_menu_item_payload(0x76, i, False, lbls[i]),
+                rx_log, ack_swc=ack_swc)
+        rx_log.clear()
+
+    def close_to_aux():
+        pkt_aux = b"\x7F\x59\x55\xFF\x60\x01" + b"AUX     " + b"\x10" + b"AUX         " + b"\x00"
+        ok = _send_isotp_121(bus, pkt_aux, rx_log, ack_swc=(not args.no_handshake), retries=3)
+        rx_log.clear()
+        return ok
+
+    print("Telemetria live sul quadro (rotellina = scorri, MUTE LONG o Ctrl-C = esci)", flush=True)
+    updates = 0
+    try:
+        if not args.no_handshake:
+            bus.send(_make_frame(0x3DF, b"\x7A\x01\x81\x81\x81\x81\x81\x81"))
+            bus.send(_make_frame(0x3DF, b"\x79\x00\x81\x81\x81\x81\x81\x81"))
+            time.sleep(0.02)
+            bus.send(_make_frame(0x3DF, b"\x70\x1A\x12\x00\x00\x00\x00\x01"))
+            time.sleep(0.08)
+            bus.send(_make_frame(0x121, b"\x70\x81\x81\x81\x81\x81\x81\x81"))
+            bus.send(_make_frame(0x1B1, b"\x70\x81\x81\x81\x81\x81\x81\x81"))
+            time.sleep(0.35)
+            bus.send(_make_frame(0x1B1, b"\x04\x52\x02\xFF\xFF\x81\x81\x81"))
+            time.sleep(0.05)
+
+        t0 = time.time()
+        send_full(0.0)
+        step = args.rate_ms / 1000.0
+        next_upd = t0 + step
+        next_hb = t0 + 0.5
+        scroll_cooldown_until = 0.0
+
+        def handle_swc_frames(frames, dt_now):
+            nonlocal sel, menu_open, need_redraw_at, scroll_cooldown_until
+            for rx in frames:
+                if args.no_handshake and menu_open and rx.can_id == 0x121 and len(rx.data) >= 8:
+                    if (rx.data[:2] == b"\x10\x19" and rx.data[5:8] == b"AUX") or (
+                            rx.data[0] == 0x21 and rx.data[1:4] == b"AUX"):
+                        need_redraw_at = time.time() + 0.18
+                elif rx.can_id == 0x0A9 and len(rx.data) >= 4 and rx.data[0] == 0x03 and rx.data[1] == 0x89:
+                    if not args.no_handshake:
+                        bus.send(_make_frame(0x4A9, b"\x74\x81\x81\x81\x81\x81\x81\x81"))
+                    k, c = rx.data[2], rx.data[3]
+                    if (k, c) in ((0x01, 0x01), (0x01, 0x41)):
+                        sel = (sel + (1 if c == 0x01 else -1)) % 5
+                        lbls = labels(dt_now)
+                        _send_isotp_121(
+                            bus, _build_menu_item_payload(0x7E, sel, True, lbls[sel]),
+                            rx_log, ack_swc=(not args.no_handshake))
+                        scroll_cooldown_until = time.time() + 0.45
+                    elif (k, c) == (0x00, 0x85):
+                        menu_open = False
+
+        while True:
+            now = time.time()
+            dt = now - t0
+            if args.seconds and dt >= args.seconds:
+                break
+            if not args.no_handshake and now >= next_hb:
+                bus.send(_make_frame(0x3DF, b"\x79\x00\x81\x81\x81\x81\x81\x81"))
+                next_hb = now + 0.5
+            batch = list(bus.poll(0.01))
+            if rx_log:
+                batch = list(rx_log) + batch
+                rx_log.clear()
+            handle_swc_frames(batch, dt)
+            if not menu_open:
+                break
+            if need_redraw_at and now >= need_redraw_at:
+                need_redraw_at = 0.0
+                send_full(dt)
+            if now >= next_upd and now >= scroll_cooldown_until:
+                lbls = labels(dt)
+                # Aggiorna solo la riga selezionata con 0x7E (mandare 0x76 a menu aperto può inchiodare il cursore)
+                _send_isotp_121(
+                    bus, _build_menu_item_payload(0x7E, sel, True, lbls[sel]),
+                    rx_log, ack_swc=(not args.no_handshake), retries=0)
+                updates += 1
+                next_upd = time.time() + step
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if args.no_handshake:
+            try:
+                ok = close_to_aux()
+                print("Chiusura telemetria -> AUX (ACK: %s, cicli: %d)" % (
+                    "SI" if ok else "NO", updates))
+            except Exception:
+                pass
+        bus.close()
+    return 0
+
+
 # --------------------------------------------------------------------------
 # Riga di comando
 # --------------------------------------------------------------------------
@@ -1484,6 +1611,16 @@ def build_parser():
     p.add_argument("--seconds", type=float, default=45.0,
                    help="durata in secondi (default 45, 0 = infinito)")
     p.set_defaults(func=cmd_glyphs)
+
+    p = sub.add_parser("telemetry", parents=[common],
+                       help="demo cruscotto telemetria live multi-riga (RPM/VEL/CONS) sul display")
+    p.add_argument("--no-handshake", action="store_true",
+                   help="usa con radio già accesa su AUX")
+    p.add_argument("--rate-ms", type=int, default=250,
+                   help="intervallo aggiornamento in ms (default 250)")
+    p.add_argument("--seconds", type=float, default=0.0,
+                   help="durata in secondi (default 0 = infinito, Ctrl-C o MUTE LONG per uscire)")
+    p.set_defaults(func=cmd_telemetry)
 
     return parser
 
