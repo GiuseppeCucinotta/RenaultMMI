@@ -58,6 +58,7 @@ BO_ 1549 LIGHTS_AND_DOORS: 8 Vehicle
  SG_ REAR_FOG_LIGHT : 18|1@0+ (1,0) [0|1] "" Cockpit
  SG_ OUTSIDE_TEMP : 39|8@0+ (1,-40) [-40|215] "C" Cockpit
  SG_ COOLANT_TEMP_MIRROR : 47|8@0+ (1,-40) [-40|215] "C" Cockpit
+ SG_ ENGINE_RUNNING : 55|1@0+ (1,0) [0|1] "" Cockpit
 
 BO_ 1573 BATTERY_STATUS: 6 Vehicle
  SG_ BATTERY_VOLTAGE_RAW : 23|8@0+ (1,0) [0|255] "" Cockpit
