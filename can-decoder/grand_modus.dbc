@@ -15,7 +15,18 @@ BO_ 385 ENGINE: 8 Vehicle
 BO_ 533 GEARBOX: 6 Vehicle
  SG_ REVERSE_GEAR : 14|1@0+ (1,0) [0|1] "" Cockpit
 
-BO_ 852 ABS_BRAKE_PEDAL: 8 Vehicle
+BO_ 644 ABS_WHEELS_FRONT: 8 Vehicle
+ SG_ WHEEL_SPEED_FR : 7|16@0+ (0.005,0) [0|327.675] "km/h" Cockpit
+ SG_ WHEEL_SPEED_FL : 23|16@0+ (0.005,0) [0|327.675] "km/h" Cockpit
+ SG_ VEHICLE_SPEED_ABS_284 : 39|16@0+ (0.01,0) [0|655.35] "km/h" Cockpit
+
+BO_ 645 ABS_WHEELS_REAR: 8 Vehicle
+ SG_ WHEEL_SPEED_RR : 7|16@0+ (0.005,0) [0|327.675] "km/h" Cockpit
+ SG_ WHEEL_SPEED_RL : 23|16@0+ (0.005,0) [0|327.675] "km/h" Cockpit
+
+BO_ 852 ABS_SPEED_BRAKE: 8 Vehicle
+ SG_ ABS_VEHICLE_SPEED : 7|16@0+ (0.01,0) [0|655.35] "km/h" Cockpit
+ SG_ DISTANCE_PULSES : 23|16@0+ (1,0) [0|65535] "" Cockpit
  SG_ BRAKE_PEDAL : 52|1@0+ (1,0) [0|1] "" Cockpit
 
 BO_ 884 CLIMATE: 3 Vehicle
