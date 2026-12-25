@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;600&display=swap" rel="stylesheet">
+    <title>Grand Modus — anteprima modello</title>
+    <style>
+      /* dev-only page: amber-950 background, amber scale text (DESIGN.md) */
+      :root { --bg: hsl(37 92% 6%); --panel: hsl(37 60% 9%); --a50: hsl(39 100% 96%); --a300: hsl(38 97% 65%); --a500: hsl(38 92% 50%); --a700: hsl(38 90% 37%); }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--a50); font-family: "Chakra Petch", system-ui, sans-serif; }
+      #stage { position: relative; width: 100%; height: 62vh; background: radial-gradient(ellipse at 50% 60%, hsl(37 70% 9%), var(--bg) 70%); touch-action: none; cursor: grab; }
+      #stage.panel { width: 1920px; height: 480px; max-width: none; }
+      #stage:active { cursor: grabbing; }
+      canvas { width: 100%; height: 100%; display: block; }
+      #hud { position: absolute; top: 10px; right: 14px; font-size: 14px; color: var(--a300); letter-spacing: .08em; text-align: right; pointer-events: none; }
+      #error { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: #ff8a65; font-size: 18px; padding: 24px; text-align: center; }
+      #controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; padding: 16px; }
+      fieldset { border: 1px solid var(--a700); border-radius: 10px; padding: 10px 12px; background: var(--panel); }
+      legend { color: var(--a300); text-transform: uppercase; letter-spacing: .12em; font-size: 12px; padding: 0 6px; }
+      button { font: inherit; color: var(--a50); background: transparent; border: 1px solid var(--a700); border-radius: 8px; padding: 8px 12px; margin: 3px; cursor: pointer; min-height: 40px; }
+      button.on { background: var(--a500); color: #1a1000; border-color: var(--a500); }
+      label { display: grid; grid-template-columns: 150px 1fr 44px; align-items: center; gap: 8px; font-size: 14px; margin: 4px 0; }
+      input[type=range] { accent-color: var(--a500); width: 100%; }
+      select { font: inherit; background: var(--bg); color: var(--a50); border: 1px solid var(--a700); border-radius: 6px; padding: 4px; }
+      output { color: var(--a300); font-variant-numeric: tabular-nums; }
+      #bench { color: var(--a300); margin-left: 8px; }
+      #labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+      #labels span { position: absolute; transform: translate(-50%, -140%); padding: 1px 6px; border: 1px solid #f59e0b;
+        border-radius: 4px; background: rgba(20, 12, 2, 0.8); color: #fcd34d; font-size: 12px; white-space: nowrap; }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <canvas id="view"></canvas>
+      <div id="hud"><div id="fps">— fps</div></div>
+      <div id="labels"></div>
+      <div id="error"></div>
+    </div>
+    <div id="controls">
+      <fieldset id="render"><legend>Stile</legend></fieldset>
+      <fieldset id="openings"><legend>Aperture</legend></fieldset>
+      <fieldset id="cameras"><legend>Vista</legend></fieldset>
+      <fieldset id="subjects"><legend>Inquadra</legend></fieldset>
+      <fieldset id="lights"><legend>Luci</legend></fieldset>
+      <fieldset id="show"><legend>Sensori, gomme, sterzo</legend></fieldset>
+      <fieldset id="sliders"><legend>Linee</legend></fieldset>
+      <fieldset id="perf"><legend>Prestazioni</legend></fieldset>
+    </div>
+    <script type="module" src="/src/wireframe/preview.ts"></script>
+  </body>
+</html>

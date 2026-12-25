@@ -8,6 +8,7 @@ import { MediaView } from "@/components/views/MediaView";
 import { SettingsView } from "@/components/settings/SettingsView";
 import { TripComputerView } from "@/components/views/trip-computer/TripComputerView";
 import { TripHistoryView } from "@/components/views/trip-history/TripHistoryView";
+import { CarView } from "@/components/views/car/CarView";
 import { DebugPanel } from "@/components/debug/DebugPanel";
 import { VolumeIndicator } from "@/components/VolumeIndicator";
 import { CallPill } from "@/components/phone/CallPill";
@@ -27,6 +28,8 @@ import { DEFAULT_APPS } from "@/data/apps";
 import { DEFAULT_PLAYBACK_FEED, DEFAULT_SOURCE_FEED } from "@/data/media";
 import { useNowPlaying } from "@/hooks/useNowPlaying";
 import { useEntertainmentVolume } from "@/hooks/useEntertainmentVolume";
+import { setVehicle } from "@/hooks/useVehicle";
+import { onDebugVehicle } from "@/lib/car/debug-link";
 
 type NavigationTarget = NavId | ((current: NavId) => NavId);
 
@@ -67,6 +70,7 @@ function App() {
 
   const openMedia = useCallback(() => navigate("media"), [navigate]);
   const openPhone = useCallback(() => navigate("phone"), [navigate]);
+  const openCar = useCallback(() => navigate("car"), [navigate]);
 
   const homeApps = useMemo(() => {
     const targets: Record<string, NavId> = {
@@ -102,6 +106,9 @@ function App() {
     };
   }, [setActiveSource]);
 
+  // The debug panel simulates the car until something real reports it.
+  useEffect(() => onDebugVehicle(setVehicle), []);
+
   useEffect(() => {
     const onHashChange = () => {
       setIsDebug(window.location.hash.startsWith('#/debug'));
@@ -125,7 +132,7 @@ function App() {
   const renderView = () => {
     switch (activeView) {
       case "home":
-        return <HomeView {...nowPlaying} onOpenMedia={openMedia} apps={homeApps} />;
+        return <HomeView {...nowPlaying} onOpenMedia={openMedia} onOpenCar={openCar} apps={homeApps} />;
       case "phone":
         return <PhoneView />;
       case "media":
@@ -142,6 +149,8 @@ function App() {
         return <TripComputerView />;
       case "trip-history":
         return <TripHistoryView />;
+      case "car":
+        return <CarView />;
       default:
         return <HomeView {...nowPlaying} />;
     }

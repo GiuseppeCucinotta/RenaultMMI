@@ -99,6 +99,15 @@ test("the active category no longer carries a per-category icon", () => {
   assert.equal("icon" in plan.active, false);
 });
 
+test("the active category carries the model the schema names for its artwork, and nothing when it names none", () => {
+  const plan = planCategories([category({ id: "one", artwork: "some-model" }), category({ id: "two" })], "one", {}, identityT);
+  assert.equal(plan.active?.artwork, "some-model");
+
+  const bare = planCategories([category({ id: "two" })], "two", {}, identityT);
+  assert.ok(bare.active);
+  assert.equal("artwork" in bare.active, false);
+});
+
 test("an unknown or null active id falls back to the first category", () => {
   const categories = [category({ id: "one" }), category({ id: "two" })];
 

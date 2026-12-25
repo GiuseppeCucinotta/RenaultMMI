@@ -79,6 +79,8 @@ export interface CategoryDef {
   labelKey: string;
   titleKey: string;
   icon: CategoryIcon;
+  /** Id of the model shown beside the controls; the schema names it, the view never does. */
+  artwork?: string;
   groups?: CategoryGroup[];
   fields: FieldDef[];
 }

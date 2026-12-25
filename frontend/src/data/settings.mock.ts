@@ -13,6 +13,7 @@ export const MOCK_SETTINGS_STATE: SettingsState = {
       labelKey: "settings.category.vehicle.label",
       titleKey: "settings.category.vehicle.title",
       icon: { kind: "asset", src: "src/assets/icons/homeIcons/home.svg" },
+      artwork: "car",
       fields: [
         {
           id: "demoToggle",
@@ -27,6 +28,7 @@ export const MOCK_SETTINGS_STATE: SettingsState = {
       labelKey: "settings.category.audio.label",
       titleKey: "settings.category.audio.title",
       icon: { kind: "asset", src: "src/assets/icons/homeIcons/media-cast.svg" },
+      artwork: "speaker",
       fields: [
         {
           id: "demoLevel",
@@ -44,6 +46,7 @@ export const MOCK_SETTINGS_STATE: SettingsState = {
       labelKey: "settings.category.trip.label",
       titleKey: "settings.category.trip.title",
       icon: { kind: "asset", src: "src/assets/icons/homeIcons/fuelConsumptionIcon.svg" },
+      artwork: "fuel_pump",
       fields: [
         {
           id: "consumptionUnit",
@@ -82,6 +85,7 @@ export const MOCK_SETTINGS_STATE: SettingsState = {
       labelKey: "settings.category.connectivity.label",
       titleKey: "settings.category.connectivity.title",
       icon: { kind: "asset", src: "src/assets/icons/views/smartphone.svg" },
+      artwork: "phone",
       fields: [
         {
           id: "demoToggle",
@@ -105,6 +109,7 @@ export const MOCK_SETTINGS_STATE: SettingsState = {
       labelKey: "settings.category.display.label",
       titleKey: "settings.category.display.title",
       icon: { kind: "asset", src: "src/assets/icons/homeIcons/browser.svg" },
+      artwork: "screen",
       fields: [
         {
           id: "demoTheme",
@@ -124,6 +129,7 @@ export const MOCK_SETTINGS_STATE: SettingsState = {
       labelKey: "settings.category.system.label",
       titleKey: "settings.category.system.title",
       icon: { kind: "asset", src: "src/assets/icons/homeIcons/settings.svg" },
+      artwork: "circuit",
       fields: [
         {
           id: "demoBuildLocked",

@@ -9,6 +9,7 @@ export const connectivityCategory: CategoryDef = {
   labelKey: "settings.category.connectivity.label",
   titleKey: "settings.category.connectivity.title",
   icon: { kind: "asset", src: "src/assets/icons/views/smartphone.svg" },
+  artwork: "phone",
   fields: [
     {
       id: "demoToggle",

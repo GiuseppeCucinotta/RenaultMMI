@@ -18,6 +18,7 @@ export const tripCategory: CategoryDef = {
   labelKey: "settings.category.trip.label",
   titleKey: "settings.category.trip.title",
   icon: { kind: "asset", src: "src/assets/icons/homeIcons/fuelConsumptionIcon.svg" },
+  artwork: "fuel_pump",
   fields: [
     {
       id: "consumptionUnit",

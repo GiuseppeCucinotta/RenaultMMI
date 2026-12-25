@@ -207,6 +207,11 @@ ipcMain.on('debug-media-source', (_event, sourceId: unknown) => {
   win?.webContents.send('debug-media-source', sourceId)
 })
 
+// The debug panel's simulated car, shown by the Car app in the main window.
+ipcMain.on('debug-vehicle', (_event, vehicle: unknown) => {
+  win?.webContents.send('debug-vehicle', vehicle)
+})
+
 function startJukeboxService() {
   if ((jukeboxService && !jukeboxService.killed) || startingServices.has('jukebox')) return
   startingServices.add('jukebox')

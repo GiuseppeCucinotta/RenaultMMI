@@ -11,6 +11,8 @@ export interface HomeViewProps {
   onSkip?: () => void;
   /** Opens the full media view when the media card is clicked. */
   onOpenMedia?: () => void;
+  /** Opens the Car app when the car card is clicked. */
+  onOpenCar?: () => void;
   /** App tiles to show; the shell decides which ones carry an `onClick`. */
   apps?: AppItem[];
 }
@@ -24,6 +26,7 @@ export function HomeView({
   onPlayPause,
   onSkip,
   onOpenMedia,
+  onOpenCar,
   apps,
 }: HomeViewProps) {
   return (
@@ -41,7 +44,7 @@ export function HomeView({
         onOpen={onOpenMedia}
       />
       <AppsGrid apps={apps} />
-      <CarStatus />
+      <CarStatus onOpen={onOpenCar} />
     </div>
   );
 }

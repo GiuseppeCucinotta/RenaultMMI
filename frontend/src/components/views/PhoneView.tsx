@@ -254,7 +254,7 @@ function ConnectScreen({
           className="h-full min-h-0 shrink-0"
         >
           <BluetoothArtwork
-            className="-my-6 h-full max-h-[24rem] w-auto shrink-0 -scale-x-100"
+            className="-my-6 h-full max-h-[24rem] w-auto shrink-0"
             alt={t("phone.imageAlt")}
           />
         </motion.div>

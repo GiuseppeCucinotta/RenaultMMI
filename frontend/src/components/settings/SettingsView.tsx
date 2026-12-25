@@ -10,7 +10,7 @@ import { CategoryRail } from "./CategoryRail";
 import { SettingsPanel } from "./SettingsPanel";
 
 /**
- * The Settings app: rail | controls | reserved artwork slot.
+ * The Settings app: rail | controls | the category's model.
  *
  * This component contains no settings content. It reads the schema through the
  * context, hands it to the pure planner and renders the result, so a new setting
@@ -53,7 +53,7 @@ export function SettingsView() {
         </div>
       )}
       <div className="flex h-full items-center">
-        <CategoryArtworkSlot label={t("settings.placeholder")} />
+        <CategoryArtworkSlot label={t("settings.placeholder")} model={plan.active?.artwork} />
       </div>
     </div>
   );

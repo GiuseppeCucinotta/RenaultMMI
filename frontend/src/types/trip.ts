@@ -206,4 +206,6 @@ export interface TripState {
   };
   preferences: TripPreferences;
   tripCount: number;
+  /** Maintenance at a glance; a screen showing the list refetches it when `revision` moves. */
+  maintenance?: { revision: number; overdue: number; soon: number; odometerKm: number | null };
 }

@@ -10,6 +10,7 @@ export const systemCategory: CategoryDef = {
   labelKey: "settings.category.system.label",
   titleKey: "settings.category.system.title",
   icon: { kind: "asset", src: "src/assets/icons/homeIcons/settings.svg" },
+  artwork: "circuit",
   fields: [
     {
       id: "demoBuildLocked",

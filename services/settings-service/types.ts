@@ -82,6 +82,11 @@ export interface CategoryDef {
   titleKey: string;
   icon: CategoryIcon;
   /**
+   * The model shown beside the category's controls, by the renderer's model id (`MODEL_IDS` in
+   * `frontend/src/lib/wireframe/props.ts`). An id the renderer does not know shows the empty slot.
+   */
+  artwork?: string;
+  /**
    * Presentation-only grouping. `fields` is the flat, authoritative list used
    * for validation, defaults and planning; a group may only repeat entries
    * from it.

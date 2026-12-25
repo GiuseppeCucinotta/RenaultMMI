@@ -11,6 +11,7 @@ export const audioCategory: CategoryDef = {
   labelKey: "settings.category.audio.label",
   titleKey: "settings.category.audio.title",
   icon: { kind: "asset", src: "src/assets/icons/homeIcons/media-cast.svg" },
+  artwork: "speaker",
   fields: [
     {
       id: "demoLevel",

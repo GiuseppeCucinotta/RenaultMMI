@@ -275,4 +275,9 @@ export interface TripState {
   preferences: TripPreferences;
   /** Counts, so an open app notices a new trip without refetching the list. */
   tripCount: number;
+  /**
+   * Maintenance at a glance. The list itself is `GET /api/maintenance`; a screen showing it fetches
+   * it again when `revision` moves (any change to an item, or a new odometer reading).
+   */
+  maintenance: { revision: number; overdue: number; soon: number; odometerKm: number | null };
 }

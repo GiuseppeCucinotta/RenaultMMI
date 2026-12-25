@@ -48,6 +48,8 @@ export interface TripRouteDeps {
   defaultFuelPrice: number;
   currency: string;
   broadcast: () => void;
+  /** Every vehicle sample's odometer goes here too: maintenance deadlines in kilometres follow it. */
+  observeOdometer: (km: number | null) => void;
   logger: { log(message: string): void; warn(message: string): void };
 }
 
@@ -387,7 +389,10 @@ async function handleDev(ctx: RouteContext, deps: TripRouteDeps): Promise<void> 
         withLocation,
         ...(startedAt === undefined ? {} : { startedAt }),
       });
-      simulator.onSample((sample) => deps.engine.ingestSample(sample));
+      simulator.onSample((sample) => {
+        deps.engine.ingestSample(sample);
+        deps.observeOdometer(sample.odometerKm);
+      });
       simulator.onLocationSample((sample) => deps.engine.ingestLocation(sample));
 
       if (verb === "seed") {

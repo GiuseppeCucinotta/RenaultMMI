@@ -10,6 +10,8 @@ export interface CarStatusProps {
   fuelLevel?: number;
   consumption?: number;
   vehicleStatus?: string;
+  /** Opens the Car app; the whole card is the hit area. */
+  onOpen?: () => void;
 }
 
 const defaultFuel = 72;
@@ -19,6 +21,7 @@ export function CarStatus({
   fuelLevel = defaultFuel,
   consumption = defaultConsumption,
   vehicleStatus,
+  onOpen,
 }: CarStatusProps) {
   const reduceMotion = useReducedMotion();
   const { t } = useI18n();
@@ -109,6 +112,16 @@ export function CarStatus({
               />
             </motion.div>
           </CardContent>
+
+          {/* The ring is inset: the card clips its overflow, so an outside ring would be cut off. */}
+          {onOpen && (
+            <button
+              type="button"
+              onClick={onOpen}
+              aria-label={t("car.openApp")}
+              className="absolute inset-0 z-1 cursor-pointer rounded-[20px] focus-visible:outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-warm-500/80"
+            />
+          )}
 
           {phone && (
             <div

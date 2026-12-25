@@ -6,6 +6,7 @@ export const displayCategory: CategoryDef = {
   labelKey: "settings.category.display.label",
   titleKey: "settings.category.display.title",
   icon: { kind: "asset", src: "src/assets/icons/homeIcons/browser.svg" },
+  artwork: "screen",
   fields: [
     {
       id: "demoTheme",

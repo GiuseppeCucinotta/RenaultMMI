@@ -15,6 +15,7 @@ const HOME_DESTINATIONS: NavId[] = [
   "settings",
   "trip-computer",
   "trip-history",
+  "car",
 ];
 const NON_HOME_DESTINATIONS = HOME_DESTINATIONS;
 

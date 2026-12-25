@@ -27,6 +27,8 @@ import type { TripConfig } from "./config.js";
 import type { SettingsPort } from "./ports.js";
 import { staticPreferences } from "./settings/client.js";
 import { HttpSettingsProvider } from "./settings/client.js";
+import { createMaintenanceRoutes, currentMaintenance } from "./maintenance/routes.js";
+import { MaintenanceStore } from "./maintenance/store.js";
 import { TripQueryService } from "./query.js";
 import { createTripRoutes } from "./routes.js";
 import { TripStore } from "./store/store.js";
@@ -54,6 +56,8 @@ export interface TripServiceOptions {
   settingsBaseUrl?: string;
   /** Overrides the config's simulation flag, for tests. */
   simulate?: boolean;
+  /** The present instant, for what depends on today's date (maintenance deadlines). Tests pin it. */
+  now?: () => Date;
 }
 
 /** The child process must not outlive its own ingestion on shutdown. */
@@ -70,6 +74,12 @@ export class TripService extends BaseMediaService<TripState> {
   private location: LocationSource | null;
   private simulator: DriveSimulator | null = null;
   private readonly ownsStore: boolean;
+  private readonly maintenance: MaintenanceStore;
+  private readonly now: () => Date;
+  /** Moves with every change to the maintenance list or the odometer; open screens refetch on it. */
+  private maintenanceRevision = 0;
+  /** The last odometer reading written down, so a drive stores one row a kilometre, not one a sample. */
+  private odometerSeenKm: number | null = null;
   private ingestStatus: TripIngestStatus;
 
   constructor(config: TripConfig, options: TripServiceOptions = {}) {
@@ -87,6 +97,9 @@ export class TripService extends BaseMediaService<TripState> {
     this.store = options.store ?? new TripStore(config.dbPath);
     this.ownsStore = options.store === undefined;
     this.query = new TripQueryService(this.store);
+    this.maintenance = new MaintenanceStore(this.store.database);
+    this.now = options.now ?? (() => new Date());
+    this.odometerSeenKm = this.maintenance.odometerKm();
 
     if (options.preferences) {
       this.preferences = options.preferences;
@@ -147,7 +160,10 @@ export class TripService extends BaseMediaService<TripState> {
 
     this.settingsClient?.start();
 
-    this.telemetry?.onSample((sample) => this.engine.ingestSample(sample));
+    this.telemetry?.onSample((sample) => {
+      this.engine.ingestSample(sample);
+      this.observeOdometer(sample.odometerKm);
+    });
     this.location?.onSample((sample) => this.engine.ingestLocation(sample));
     this.telemetry?.start();
     this.location?.start();
@@ -232,11 +248,21 @@ export class TripService extends BaseMediaService<TripState> {
       status: this.ingestStatus,
       preferences: this.engine.preferencesSnapshot,
       tripCount: this.store.tripCount(),
+      maintenance: this.maintenanceState(),
     };
   }
 
   protected createRoutes(): RouteTable {
-    return createTripRoutes({
+    const maintenance = createMaintenanceRoutes({
+      store: this.maintenance,
+      now: this.now,
+      changed: () => {
+        this.odometerSeenKm = this.maintenance.odometerKm();
+        this.maintenanceRevision += 1;
+        this.broadcast();
+      },
+    });
+    const trips = createTripRoutes({
       store: this.store,
       query: this.query,
       engine: this.engine,
@@ -249,11 +275,31 @@ export class TripService extends BaseMediaService<TripState> {
       defaultFuelPrice: this.config.defaultFuelPrice,
       currency: this.config.currency,
       broadcast: () => this.broadcast(),
+      observeOdometer: (km) => this.observeOdometer(km),
       logger: this.logger,
     });
+    return { ...trips, ...maintenance };
   }
 
   /* ------------------------------- internals ----------------------------- */
+
+  private maintenanceState(): TripState["maintenance"] {
+    const list = currentMaintenance({ store: this.maintenance, now: this.now });
+    return { revision: this.maintenanceRevision, ...list.summary, odometerKm: list.odometerKm };
+  }
+
+  /**
+   * A telemetry sample's odometer is the car's own reading: it replaces whatever was set by hand.
+   * Written once per kilometre, which is all a deadline in kilometres can tell apart.
+   */
+  private observeOdometer(km: number | null): void {
+    if (km === null || !Number.isFinite(km) || km < 0) return;
+    if (this.odometerSeenKm !== null && Math.abs(km - this.odometerSeenKm) < 1) return;
+    this.odometerSeenKm = km;
+    this.maintenance.setOdometerKm(km, this.now().getTime());
+    this.maintenanceRevision += 1;
+    this.broadcast();
+  }
 
   /** Preferences cached from the previous run, or `null` on a first boot. */
   private loadCachedPreferences() {
@@ -275,7 +321,10 @@ export class TripService extends BaseMediaService<TripState> {
       this.logger.log("no development simulator configured");
       return;
     }
-    simulator.onSample((sample) => this.engine.ingestSample(sample));
+    simulator.onSample((sample) => {
+      this.engine.ingestSample(sample);
+      this.observeOdometer(sample.odometerKm);
+    });
     simulator.onLocationSample((sample) => this.engine.ingestLocation(sample));
     const sources = createSimulatedSources(simulator);
     simulator.start();

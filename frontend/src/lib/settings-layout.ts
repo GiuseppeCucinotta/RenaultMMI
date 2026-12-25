@@ -42,6 +42,8 @@ export interface PlannedCategory {
   groups: PlannedGroup[];
   /** True when no field of this category is currently visible. */
   empty: boolean;
+  /** Id of the model to show in the artwork slot, when the schema names one. */
+  artwork?: string;
 }
 
 export interface PlannedRailItem {
@@ -201,12 +203,14 @@ export function planCategory(
   t: Translate,
 ): PlannedCategory {
   const groups = planGroups(category, values, t);
-  return {
+  const planned: PlannedCategory = {
     id: category.id,
     title: resolveLabel(t, category.titleKey),
     groups,
     empty: groups.length === 0,
   };
+  if (category.artwork) planned.artwork = category.artwork;
+  return planned;
 }
 
 /**

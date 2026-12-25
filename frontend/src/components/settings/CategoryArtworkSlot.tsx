@@ -1,3 +1,4 @@
+import { ModelStage } from "@/components/wireframe/ModelStage";
 import {
   SETTINGS_ARTWORK_PLACEHOLDER,
   SETTINGS_ARTWORK_SIZE,
@@ -6,24 +7,30 @@ import {
 export interface CategoryArtworkSlotProps {
   /** Resolved placeholder text, defaulting to the literal from the design. */
   label?: string;
+  /** Id of the model the schema asks for in this slot; none, or one nobody knows, leaves the placeholder. */
+  model?: string;
 }
 
 /**
- * Right column: the reserved slot for the future per-category artwork.
+ * Right column: the per-category artwork, a small wireframe model idling in a fixed square.
  *
- * Deliberately a fixed square of text only. No image is generated, drawn or
- * committed — the box exists so the real asset can drop in later without any
- * layout reflow, and it is sized from a constant so tests can assert on it.
+ * Which model is the schema's choice (`artwork` on the category), never this component's: it only
+ * hands the id on. The square is sized from a constant so nothing reflows between categories, and a
+ * category without a model (or a browser without WebGL) shows the text placeholder in the same box.
  */
-export function CategoryArtworkSlot({ label = SETTINGS_ARTWORK_PLACEHOLDER }: CategoryArtworkSlotProps) {
-  return (
+export function CategoryArtworkSlot({ label = SETTINGS_ARTWORK_PLACEHOLDER, model }: CategoryArtworkSlotProps) {
+  const placeholder = (
     <div
       role="img"
       aria-label={label}
-      style={{ width: SETTINGS_ARTWORK_SIZE, height: SETTINGS_ARTWORK_SIZE }}
-      className="flex shrink-0 items-center justify-center rounded-3xl border border-white/5"
+      className="flex h-full w-full items-center justify-center rounded-3xl border border-white/5"
     >
       <span className="text-xl tracking-[0.3em] text-warm-100/30">{label}</span>
+    </div>
+  );
+  return (
+    <div style={{ width: SETTINGS_ARTWORK_SIZE, height: SETTINGS_ARTWORK_SIZE }} className="shrink-0">
+      <ModelStage model={model} label={label} fallback={placeholder} className="h-full w-full" />
     </div>
   );
 }

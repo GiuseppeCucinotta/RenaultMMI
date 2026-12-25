@@ -8,6 +8,7 @@
 
 import { checkServiceHealth } from "@/services/health";
 import { TRIP_DEFAULT_BASE_URL } from "@/constants/trip";
+import type { MaintenanceChange, MaintenanceList } from "@/lib/car/maintenance";
 import type {
   TripCoordinates,
   TripDetail,
@@ -136,6 +137,23 @@ export async function splitTrip(
     `${baseUrl}/api/trips/${tripId}/split`,
     { stageId },
   );
+}
+
+/* ------------------------------ maintenance ------------------------------- */
+
+/** The maintenance list with every item's state, as the service works it out. */
+export async function fetchMaintenance(baseUrl: string): Promise<MaintenanceList> {
+  return getJson<MaintenanceList>(`${baseUrl}/api/maintenance`);
+}
+
+/** One change to the list; answers the list as it now stands. A refusal throws the service's message. */
+export async function changeMaintenance(baseUrl: string, change: MaintenanceChange): Promise<MaintenanceList> {
+  return postJson<MaintenanceList>(`${baseUrl}/api/maintenance`, change);
+}
+
+/** Tells the service the car's odometer reading (nothing on the car reports it yet). */
+export async function setOdometer(baseUrl: string, km: number): Promise<MaintenanceList> {
+  return postJson<MaintenanceList>(`${baseUrl}/api/odometer`, { km });
 }
 
 /** SSE subscription to the service's small state frame. */

@@ -12,6 +12,7 @@ export const vehicleCategory: CategoryDef = {
   labelKey: "settings.category.vehicle.label",
   titleKey: "settings.category.vehicle.title",
   icon: { kind: "asset", src: "src/assets/icons/homeIcons/home.svg" },
+  artwork: "car",
   fields: [
     {
       id: "demoToggle",

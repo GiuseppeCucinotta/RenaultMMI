@@ -107,6 +107,30 @@ const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_fuel_prices_time ON fuel_prices(timestamp);
     `,
   },
+  {
+    version: 2,
+    label: "maintenance items and the last odometer reading",
+    sql: `
+      CREATE TABLE maintenance_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL UNIQUE,
+        due_date TEXT,
+        due_km REAL,
+        repeat_months INTEGER,
+        repeat_km REAL,
+        last_done_date TEXT,
+        last_done_km REAL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE vehicle_odometer (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        km REAL NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `,
+  },
 ];
 
 /**
