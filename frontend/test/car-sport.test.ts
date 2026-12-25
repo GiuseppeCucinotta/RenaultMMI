@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 
 import {
   arcPath,
+  DIESEL_KW_PER_LPH,
   EMPTY_SPORT_PEAKS,
   formatSportValue,
   fullLoadTorqueNm,
@@ -11,11 +12,13 @@ import {
   GAUGE_SWEEP_DEG,
   gaugeAngle,
   gaugeTicks,
+  IDLE_FUEL_BASELINE_LPH,
   KW_TORQUE_DIVISOR,
   nextSportPeaks,
   polarPoint,
   SPORT_GAUGES,
   sportOutput,
+  stableRoundedValue,
   stepSmoothedValue,
   tickLabelEmphasis,
   TORQUE_CURVE_NM,
@@ -83,60 +86,177 @@ describe("car sport: 1.5 dCi 86 CV torque curve", () => {
 });
 
 describe("car sport: instantaneous output and peak-hold tracking", () => {
-  test("returns unavailable with null readings when engineLoadPct is null or non-finite", () => {
+  test("exports calibrated 1.5 dCi fuel-flow constants", () => {
+    assert.equal(IDLE_FUEL_BASELINE_LPH, 0.6);
+    assert.equal(DIESEL_KW_PER_LPH, 3.52);
+  });
+
+  test("returns unavailable with null readings when fuel, load, and running throttle are absent", () => {
     assert.deepEqual(sportOutput({ rpm: 2200, engineLoadPct: null }), {
       available: false,
+      source: null,
       powerKw: null,
       torqueNm: null,
     });
     assert.deepEqual(sportOutput({ rpm: 2200, engineLoadPct: Number.NaN }), {
       available: false,
+      source: null,
       powerKw: null,
       torqueNm: null,
     });
+    assert.deepEqual(
+      sportOutput({
+        rpm: 0,
+        engineLoadPct: null,
+        fuelRateLph: null,
+        engineRunning: false,
+        pedals: { throttlePct: 35, brake: false, clutch: false },
+      }),
+      {
+        available: false,
+        source: null,
+        powerKw: null,
+        torqueNm: null,
+      },
+    );
   });
 
-  test("scales torque and power linearly with engine load and clamps load to [0, 100]", () => {
-    const half = sportOutput({ rpm: 1900, engineLoadPct: 50 });
+  test("Priority 1 (CAN fuel flow): computes idle ~0 kW, full load ~63 kW @ 3750 rpm, fuel cut 0 kW, and enforces physical cap", () => {
+    // Idle (~0.6 L/h @ 850 rpm) → ~0 kW (rounds to 0)
+    const idle = sportOutput({ rpm: 850, engineLoadPct: 50, fuelRateLph: 0.6 });
+    assert.equal(idle.available, true);
+    assert.equal(idle.source, "fuel");
+    assert.ok(idle.powerKw !== null && idle.powerKw >= 0 && idle.powerKw < 0.5);
+    assert.equal(formatSportValue(idle.powerKw), "0");
+
+    // Full load (~18.5 L/h @ 3750 rpm) → ~62–63 kW, beating engineLoadPct priority
+    const fullLoad = sportOutput({
+      rpm: 3750,
+      engineLoadPct: 20,
+      fuelRateLph: 18.5,
+      engineRunning: true,
+      pedals: { throttlePct: 10, brake: false, clutch: false },
+    });
+    assert.equal(fullLoad.available, true);
+    assert.equal(fullLoad.source, "fuel");
+    assert.ok(fullLoad.powerKw !== null && fullLoad.powerKw > 60 && fullLoad.powerKw <= 64);
+    assert.ok(fullLoad.torqueNm !== null && fullLoad.torqueNm > 150 && fullLoad.torqueNm <= 165);
+
+    // Overrun fuel cut (0 L/h while spinning) → exact 0 kW / 0 Nm
+    const fuelCut = sportOutput({ rpm: 2600, engineLoadPct: null, fuelRateLph: 0 });
+    assert.deepEqual(fuelCut, { available: true, source: "fuel", powerKw: 0, torqueNm: 0 });
+
+    // Engine stopped (0 rpm) with fuel reading → exact 0 kW / 0 Nm
+    const stopped = sportOutput({ rpm: 0, engineLoadPct: null, fuelRateLph: 0.6 });
+    assert.deepEqual(stopped, { available: true, source: "fuel", powerKw: 0, torqueNm: 0 });
+
+    // Extreme spike capped at +8% above the 1.5 dCi physical envelope (nudging into red zone)
+    const capped = sportOutput({ rpm: 3750, engineLoadPct: null, fuelRateLph: 35 });
+    const maxTorque = fullLoadTorqueNm(3750);
+    const maxPower = (maxTorque * 3750) / KW_TORQUE_DIVISOR;
+    assert.equal(capped.source, "fuel");
+    assert.ok(capped.powerKw !== null && Math.abs(capped.powerKw - maxPower * 1.08) < 1e-6);
+    assert.ok(capped.torqueNm !== null && Math.abs(capped.torqueNm - maxTorque * 1.08) < 1e-6);
+  });
+
+  test("Priority 2 (OBD load fallback): scales torque and power linearly with engine load and clamps load to [0, 100]", () => {
+    const half = sportOutput({
+      rpm: 1900,
+      engineLoadPct: 50,
+      fuelRateLph: null,
+      engineRunning: true,
+      pedals: { throttlePct: 90, brake: false, clutch: false },
+    });
     assert.equal(half.available, true);
+    assert.equal(half.source, "load");
     assert.equal(half.torqueNm, 100);
     assert.ok(half.powerKw !== null && Math.abs(half.powerKw - (100 * 1900) / KW_TORQUE_DIVISOR) < 1e-9);
 
     const under = sportOutput({ rpm: 1900, engineLoadPct: -25 });
-    assert.deepEqual(under, { available: true, powerKw: 0, torqueNm: 0 });
+    assert.deepEqual(under, { available: true, source: "load", powerKw: 0, torqueNm: 0 });
 
     const over = sportOutput({ rpm: 1900, engineLoadPct: 140 });
     const full = sportOutput({ rpm: 1900, engineLoadPct: 100 });
     assert.deepEqual(over, full);
   });
 
+  test("Priority 3 (CAN throttle fallback): estimates output from throttlePct when engineRunning is true", () => {
+    const cruise = sportOutput({
+      rpm: 1900,
+      engineLoadPct: null,
+      fuelRateLph: null,
+      engineRunning: true,
+      pedals: { throttlePct: 50, brake: false, clutch: false },
+    });
+    assert.equal(cruise.available, true);
+    assert.equal(cruise.source, "throttle");
+    assert.equal(cruise.torqueNm, 100);
+    assert.ok(cruise.powerKw !== null && Math.abs(cruise.powerKw - (100 * 1900) / KW_TORQUE_DIVISOR) < 1e-9);
+
+    const clampedHigh = sportOutput({
+      rpm: 1900,
+      engineLoadPct: null,
+      engineRunning: true,
+      pedals: { throttlePct: 130, brake: false, clutch: false },
+    });
+    assert.equal(clampedHigh.source, "throttle");
+    assert.equal(clampedHigh.torqueNm, 200);
+  });
+
   test("reports 0 kW and 0 Nm when engine is stopped (0 rpm) with a valid load reading", () => {
     assert.deepEqual(sportOutput({ rpm: 0, engineLoadPct: 25 }), {
       available: true,
+      source: "load",
       powerKw: 0,
       torqueNm: 0,
     });
     assert.deepEqual(sportOutput({ rpm: -100, engineLoadPct: 25 }), {
       available: true,
+      source: "load",
       powerKw: 0,
       torqueNm: 0,
     });
   });
 
   test("peak-hold retains highest values, preserves reference when unchanged, and ignores unavailable readings", () => {
-    const idle = nextSportPeaks(EMPTY_SPORT_PEAKS, { available: false, powerKw: null, torqueNm: null });
+    const idle = nextSportPeaks(EMPTY_SPORT_PEAKS, {
+      available: false,
+      source: null,
+      powerKw: null,
+      torqueNm: null,
+    });
     assert.equal(idle, EMPTY_SPORT_PEAKS);
 
-    const first = nextSportPeaks(EMPTY_SPORT_PEAKS, { available: true, powerKw: 24.4, torqueNm: 150 });
+    const first = nextSportPeaks(EMPTY_SPORT_PEAKS, {
+      available: true,
+      source: "fuel",
+      powerKw: 24.4,
+      torqueNm: 150,
+    });
     assert.deepEqual(first, { powerKw: 24.4, torqueNm: 150 });
 
-    const lower = nextSportPeaks(first, { available: true, powerKw: 12, torqueNm: 80 });
+    const lower = nextSportPeaks(first, {
+      available: true,
+      source: "load",
+      powerKw: 12,
+      torqueNm: 80,
+    });
     assert.equal(lower, first);
 
-    const higherTorqueOnly = nextSportPeaks(first, { available: true, powerKw: 20, torqueNm: 195 });
+    const higherTorqueOnly = nextSportPeaks(first, {
+      available: true,
+      source: "throttle",
+      powerKw: 20,
+      torqueNm: 195,
+    });
     assert.deepEqual(higherTorqueOnly, { powerKw: 24.4, torqueNm: 195 });
 
-    const droppedSignal = nextSportPeaks(higherTorqueOnly, { available: false, powerKw: null, torqueNm: null });
+    const droppedSignal = nextSportPeaks(higherTorqueOnly, {
+      available: false,
+      source: null,
+      powerKw: null,
+      torqueNm: null,
+    });
     assert.equal(droppedSignal, higherTorqueOnly);
   });
 
@@ -146,6 +266,15 @@ describe("car sport: instantaneous output and peak-hold tracking", () => {
     assert.equal(formatSportValue(0), "0");
     assert.equal(formatSportValue(62.99), "63");
     assert.equal(formatSportValue(199.4), "199");
+  });
+
+  test("stableRoundedValue prevents ±1 flicker near half-integer boundaries", () => {
+    assert.equal(stableRoundedValue(null, 34.4), 34);
+    assert.equal(stableRoundedValue(34, 34.7), 34, "holds 34 inside the 0.5 + 0.35 deadband");
+    assert.equal(stableRoundedValue(34, 34.9), 35, "steps cleanly once past 34.85");
+    assert.equal(stableRoundedValue(35, 34.3), 35, "holds 35 until below 34.15");
+    assert.equal(stableRoundedValue(35, 34.1), 34);
+    assert.equal(stableRoundedValue(34, null), null);
   });
 });
 
@@ -281,6 +410,6 @@ describe("car sport: needle smoothing and BMW F10 6WB label focus", () => {
 
     // Unavailable signal keeps all ticks quietly muted at scale 1
     const offline = tickLabelEmphasis(30, 30, 10, false);
-    assert.deepEqual(offline, { focus: 0, scale: 1, opacity: 0.34, passed: false });
+    assert.deepEqual(offline, { focus: 0, scale: 1, opacity: 0.28, passed: false });
   });
 });

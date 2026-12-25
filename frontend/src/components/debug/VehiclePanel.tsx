@@ -24,15 +24,34 @@ const CLIMATE_LABEL: Record<VehicleClimateId, string> = {
   airConditioning: "A/C", rearDefroster: "Rear defroster", fanActive: "Cabin fan",
 };
 
-type FlagId = "parkingBrake" | "reverseGear" | "seatbelt";
-const FLAG_LABEL: Record<FlagId, string> = { parkingBrake: "Handbrake", reverseGear: "Reverse gear", seatbelt: "Driver's belt" };
+type FlagId = "engineRunning" | "parkingBrake" | "reverseGear" | "seatbelt";
+const FLAG_LABEL: Record<FlagId, string> = {
+  engineRunning: "Engine running",
+  parkingBrake: "Handbrake",
+  reverseGear: "Reverse gear",
+  seatbelt: "Driver's belt",
+};
 
-type ReadingId = "speedKmh" | "rpm" | "engineLoadPct" | "coolantTempC" | "intakeTempC" | "batteryVolts";
+type ReadingId =
+  | "speedKmh"
+  | "rpm"
+  | "steeringAngleDeg"
+  | "fuelRateLph"
+  | "fuelLevelRaw"
+  | "engineLoadPct"
+  | "coolantTempC"
+  | "outsideTempC"
+  | "intakeTempC"
+  | "batteryVolts";
 const READINGS: { id: ReadingId; label: string; unit: string; min: number; max: number; step: number }[] = [
   { id: "speedKmh", label: "Speed", unit: "km/h", min: 0, max: 200, step: 1 },
   { id: "rpm", label: "Engine speed", unit: "rpm", min: 0, max: 6500, step: 50 },
+  { id: "steeringAngleDeg", label: "Steering", unit: "°", min: -540, max: 540, step: 5 },
+  { id: "fuelRateLph", label: "Fuel flow", unit: "L/h", min: 0, max: 20, step: 0.1 },
+  { id: "fuelLevelRaw", label: "Fuel level (raw)", unit: "/ 56", min: 0, max: 56, step: 1 },
   { id: "engineLoadPct", label: "Engine load", unit: "%", min: 0, max: 100, step: 1 },
   { id: "coolantTempC", label: "Coolant", unit: "°C", min: -20, max: 130, step: 1 },
+  { id: "outsideTempC", label: "Outside temp", unit: "°C", min: -20, max: 50, step: 1 },
   { id: "intakeTempC", label: "Intake air", unit: "°C", min: -20, max: 80, step: 1 },
   { id: "batteryVolts", label: "Battery", unit: "V", min: 9, max: 15.5, step: 0.1 },
 ];
@@ -180,10 +199,20 @@ export function VehiclePanel() {
         ))}
       </Group>
 
-      <Group title="Flags">
+      <Group title="Flags & Pedals">
         {(Object.keys(FLAG_LABEL) as FlagId[]).map((id) => (
           <Chip key={id} label={FLAG_LABEL[id]} on={vehicle[id]} onClick={() => apply({ ...vehicle, [id]: !vehicle[id] })} />
         ))}
+        <Chip
+          label="Brake pedal"
+          on={vehicle.pedals.brake}
+          onClick={() => apply({ ...vehicle, pedals: { ...vehicle.pedals, brake: !vehicle.pedals.brake } })}
+        />
+        <Chip
+          label="Clutch pedal"
+          on={vehicle.pedals.clutch}
+          onClick={() => apply({ ...vehicle, pedals: { ...vehicle.pedals, clutch: !vehicle.pedals.clutch } })}
+        />
       </Group>
 
       <div className="space-y-3">
@@ -193,14 +222,42 @@ export function VehiclePanel() {
             type="button"
             onClick={() => {
               setDriving(false);
-              apply({ ...vehicle, engineLoadPct: null, coolantTempC: null, intakeTempC: null, batteryVolts: null });
+              apply({
+                ...vehicle,
+                fuelRateLph: null,
+                fuelLevelRaw: null,
+                outsideTempC: null,
+                wheelSpeedsKmh: null,
+                engineLoadPct: null,
+                coolantTempC: null,
+                intakeTempC: null,
+                batteryVolts: null,
+              });
             }}
             className="ml-auto rounded text-[10px] uppercase tracking-wider text-white/40 hover:text-warm-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/80"
           >
-            Clear OBD readings
+            Clear sensor readings
           </button>
         </div>
         <div className="grid grid-cols-2 gap-x-6 gap-y-3">
+          <label className="flex flex-col gap-1.5">
+            <span className="flex items-baseline justify-between text-[10px] uppercase tracking-wider text-white/40">
+              Throttle pedal
+              <span className="font-mono text-xs normal-case text-warm-100">{vehicle.pedals.throttlePct} %</span>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={vehicle.pedals.throttlePct}
+              disabled={driving}
+              onChange={(event) =>
+                apply({ ...vehicle, pedals: { ...vehicle.pedals, throttlePct: Number(event.target.value) } })
+              }
+              className="w-full accent-warm-500 disabled:opacity-40"
+            />
+          </label>
           {READINGS.map(({ id, label, unit, min, max, step }) => {
             const value = vehicle[id];
             return (
@@ -218,7 +275,18 @@ export function VehiclePanel() {
                   step={step}
                   value={value ?? min}
                   disabled={driving}
-                  onChange={(event) => apply({ ...vehicle, [id]: Number(event.target.value) })}
+                  onChange={(event) => {
+                    const nextVal = Number(event.target.value);
+                    if (id === "speedKmh") {
+                      apply({
+                        ...vehicle,
+                        speedKmh: nextVal,
+                        wheelSpeedsKmh: { fl: nextVal, fr: nextVal, rl: nextVal, rr: nextVal },
+                      });
+                    } else {
+                      apply({ ...vehicle, [id]: nextVal });
+                    }
+                  }}
                   className="w-full accent-warm-500 disabled:opacity-40"
                 />
               </label>

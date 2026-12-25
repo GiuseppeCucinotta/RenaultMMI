@@ -1,5 +1,7 @@
 import { useId, useMemo } from "react";
+import { motion, useReducedMotion } from "framer-motion";
 
+import { useSmoothedValues } from "@/hooks/useSmoothedValues";
 import { useTelemetryHistory } from "@/hooks/useTelemetryHistory";
 import { useI18n, type TranslationKey } from "@/i18n";
 import {
@@ -11,6 +13,7 @@ import {
   coolantStatus,
   HISTORY_CAPACITY,
   intakeStatus,
+  latestSparklinePoint,
   sparklineY,
   type BatteryStatus,
   type CoolantStatus,
@@ -91,7 +94,15 @@ interface SparklineCardProps {
   min: number;
   max: number;
   referenceValue?: number;
+  reducedMotion: boolean;
+  revealDelay?: number;
 }
+
+const CHART_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+const SPARK_GLOW = { filter: "drop-shadow(0 0 4px rgba(218, 140, 5, 0.45))" };
+const REVEAL_INITIAL = { width: 0 };
+const REVEAL_TARGET = { width: CHART_WIDTH };
+const BEACON_PING_STYLE = { animationDuration: "2.6s" };
 
 function SparklineCard({
   label,
@@ -103,11 +114,29 @@ function SparklineCard({
   min,
   max,
   referenceValue,
+  reducedMotion,
+  revealDelay = 0,
 }: SparklineCardProps) {
-  const gradientId = useId();
+  const uid = useId();
+  const gradientId = `${uid}-grad`;
+  const fadeMaskId = `${uid}-fade`;
+  const fadeGradId = `${uid}-fade-grad`;
+  const revealClipId = `${uid}-reveal`;
+
   const paths = useMemo(
     () =>
       buildSparklinePaths(values, {
+        width: CHART_WIDTH,
+        height: CHART_HEIGHT,
+        min,
+        max,
+        capacity: HISTORY_CAPACITY,
+      }),
+    [values, min, max],
+  );
+  const tip = useMemo(
+    () =>
+      latestSparklinePoint(values, {
         width: CHART_WIDTH,
         height: CHART_HEIGHT,
         min,
@@ -147,15 +176,34 @@ function SparklineCard({
       <div className="relative min-h-0 flex-1">
         <svg
           aria-hidden="true"
-          viewBox={`0 -4 ${CHART_WIDTH} ${CHART_HEIGHT + 8}`}
+          viewBox={`0 -6 ${CHART_WIDTH} ${CHART_HEIGHT + 12}`}
           preserveAspectRatio="none"
           className="h-full w-full overflow-visible"
         >
           <defs>
             <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--warm-500)" stopOpacity={0.28} />
+              <stop offset="0%" stopColor="var(--warm-500)" stopOpacity={0.3} />
               <stop offset="100%" stopColor="var(--warm-500)" stopOpacity={0.02} />
             </linearGradient>
+            {/* Soft left-edge dissolve so old 60 s history fades out gracefully */}
+            <linearGradient id={fadeGradId} x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#000000" />
+              <stop offset="14%" stopColor="#ffffff" />
+              <stop offset="100%" stopColor="#ffffff" />
+            </linearGradient>
+            <mask id={fadeMaskId}>
+              <rect x={0} y={-8} width={CHART_WIDTH} height={CHART_HEIGHT + 16} fill={`url(#${fadeGradId})`} />
+            </mask>
+            <clipPath id={revealClipId}>
+              <motion.rect
+                x={0}
+                y={-8}
+                height={CHART_HEIGHT + 16}
+                initial={reducedMotion ? REVEAL_TARGET : REVEAL_INITIAL}
+                animate={REVEAL_TARGET}
+                transition={{ duration: reducedMotion ? 0 : 0.48, delay: reducedMotion ? 0 : revealDelay, ease: CHART_EASE }}
+              />
+            </clipPath>
           </defs>
 
           {refY !== null && (
@@ -172,6 +220,25 @@ function SparklineCard({
             />
           )}
 
+          {/* Subtle gliding live-level guide line following the latest sample */}
+          {tip && (
+            <line
+              x1={0}
+              y1={0}
+              x2={CHART_WIDTH}
+              y2={0}
+              stroke="var(--warm-500)"
+              strokeOpacity={0.22}
+              strokeWidth={1}
+              strokeDasharray="2 4"
+              vectorEffect="non-scaling-stroke"
+              style={{
+                transform: `translateY(${tip.y}px)`,
+                transition: reducedMotion ? "none" : "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+              }}
+            />
+          )}
+
           <line
             x1={0}
             y1={CHART_HEIGHT}
@@ -183,25 +250,51 @@ function SparklineCard({
             vectorEffect="non-scaling-stroke"
           />
 
-          {paths.fill && <path d={paths.fill} fill={`url(#${gradientId})`} stroke="none" />}
+          <g clipPath={`url(#${revealClipId})`} mask={`url(#${fadeMaskId})`}>
+            {paths.fill && <path d={paths.fill} fill={`url(#${gradientId})`} stroke="none" />}
 
-          {paths.stroke && (
-            <path
-              d={paths.stroke}
-              fill="none"
-              stroke="var(--warm-500)"
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              vectorEffect="non-scaling-stroke"
-            />
-          )}
+            {paths.stroke && (
+              <path
+                d={paths.stroke}
+                fill="none"
+                stroke="var(--warm-500)"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+                style={SPARK_GLOW}
+              />
+            )}
+          </g>
         </svg>
+
+        {/* Live beacon dot: pure CSS ping ring runs on compositor, never resets on React re-renders */}
+        {tip && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+            style={{
+              left: `${(tip.x / CHART_WIDTH) * 100}%`,
+              top: `${((tip.y + 6) / (CHART_HEIGHT + 12)) * 100}%`,
+              transition: reducedMotion
+                ? "none"
+                : "top 280ms cubic-bezier(0.22, 1, 0.36, 1), left 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+            }}
+          >
+            {!reducedMotion && (
+              <span
+                className="absolute inset-0 animate-ping rounded-full border border-warm-400/50 opacity-50"
+                style={BEACON_PING_STYLE}
+              />
+            )}
+            <span className="relative block h-2 w-2 rounded-full bg-warm-50 shadow-[0_0_6px_#fff7ea,0_0_12px_rgba(244,158,10,0.85)]" />
+          </div>
+        )}
 
         {referenceValue !== undefined && refY !== null && (
           <span
             aria-hidden="true"
-            style={{ top: `${(refY / CHART_HEIGHT) * 100}%` }}
+            style={{ top: `${((refY + 6) / (CHART_HEIGHT + 12)) * 100}%` }}
             className="pointer-events-none absolute right-0 -translate-y-full pb-0.5 text-[10px] tabular-nums text-warm-100/35"
           >
             {referenceValue}°
@@ -219,29 +312,44 @@ function SparklineCard({
  */
 export function ThermalHistoryPage({ vehicle }: { vehicle: VehicleState }) {
   const { t } = useI18n();
+  const reducedMotion = Boolean(useReducedMotion());
   const history = useTelemetryHistory();
 
   const coolant = coolantStatus(vehicle.coolantTempC);
   const coolantPct = Math.round(coolantProgress(vehicle.coolantTempC) * 100);
   const intake = intakeStatus(vehicle.intakeTempC);
-  const battery = batteryStatus(vehicle.batteryVolts, vehicle.rpm);
+  const battery = batteryStatus(vehicle.batteryVolts, vehicle.rpm, vehicle.engineRunning);
+
+  const [smoothRpm, smoothFuel, smoothLoad, smoothCoolant] = useSmoothedValues(
+    [
+      vehicle.rpm,
+      vehicle.fuelRateLph ?? 0,
+      vehicle.engineLoadPct ?? 0,
+      vehicle.coolantTempC ?? 0,
+    ],
+    { tauMs: 140, epsilon: 0.05, instant: reducedMotion },
+  );
 
   const rpmSeries = useMemo(() => history.map((s) => s.rpm), [history]);
+  const fuelSeries = useMemo(() => history.map((s) => s.fuelRateLph), [history]);
   const loadSeries = useMemo(() => history.map((s) => s.engineLoadPct), [history]);
   const coolantSeries = useMemo(() => history.map((s) => s.coolantTempC), [history]);
 
-  const coolantReadout = formatReading(vehicle.coolantTempC);
+  const showFuelRate = vehicle.fuelRateLph !== null || fuelSeries.some((v) => v !== null);
+
+  const coolantReadout = formatReading(vehicle.coolantTempC !== null ? smoothCoolant : null);
   const intakeReadout = formatReading(vehicle.intakeTempC);
   const batteryReadout = formatReading(vehicle.batteryVolts, 1);
-  const rpmReadout = formatReading(vehicle.rpm);
-  const loadReadout = formatReading(vehicle.engineLoadPct);
+  const rpmReadout = formatReading(smoothRpm);
+  const fuelRateReadout = formatReading(vehicle.fuelRateLph !== null ? smoothFuel : null, 1);
+  const loadReadout = formatReading(vehicle.engineLoadPct !== null ? smoothLoad : null);
 
   const batteryAlert =
     battery === "low" || battery === "alternatorLow" || battery === "overvoltage";
 
   return (
     <div className="flex h-full flex-col justify-between gap-5 py-1">
-      {/* Top row: Thermal & Engine Health */}
+      {/* Top row: 3-column Thermal & Engine Health */}
       <dl className="grid shrink-0 grid-cols-3 gap-5">
         {/* Coolant */}
         <div className="flex min-w-0 flex-col gap-1.5">
@@ -282,12 +390,12 @@ export function ThermalHistoryPage({ vehicle }: { vehicle: VehicleState }) {
           <div className="pt-0.5">
             <span
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-wide",
+                "inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-wide",
                 COOLANT_PILL_TONE[coolant],
               )}
             >
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
-              {t(COOLANT_LABEL[coolant])}
+              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+              <span className="truncate">{t(COOLANT_LABEL[coolant])}</span>
             </span>
           </div>
         </div>
@@ -308,15 +416,15 @@ export function ThermalHistoryPage({ vehicle }: { vehicle: VehicleState }) {
             </span>
             <span className="text-lg text-warm-100/50">°C</span>
           </dd>
-          <div className="pt-2">
+          <div className="mt-auto pt-0.5">
             <span
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-wide",
+                "inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-wide",
                 INTAKE_PILL_TONE[intake],
               )}
             >
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
-              {t(INTAKE_LABEL[intake])}
+              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+              <span className="truncate">{t(INTAKE_LABEL[intake])}</span>
             </span>
           </div>
         </div>
@@ -341,22 +449,22 @@ export function ThermalHistoryPage({ vehicle }: { vehicle: VehicleState }) {
             </span>
             <span className="text-lg text-warm-100/50">V</span>
           </dd>
-          <div className="pt-2">
+          <div className="mt-auto pt-0.5">
             <span
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-wide",
+                "inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-wide",
                 BATTERY_PILL_TONE[battery],
               )}
             >
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
-              {t(BATTERY_LABEL[battery])}
+              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+              <span className="truncate">{t(BATTERY_LABEL[battery])}</span>
             </span>
           </div>
         </div>
       </dl>
 
       {/* Bottom row: 3 Live 60s Sparklines */}
-      <div className="grid min-h-0 flex-1 grid-cols-3 gap-5 border-t border-warm-100/10 pt-4">
+      <div className="grid min-h-0 flex-1 grid-cols-3 gap-5 border-t border-warm-100/10 pt-3.5">
         <SparklineCard
           label={t("car.telemetry.rpm")}
           readout={rpmReadout}
@@ -365,16 +473,34 @@ export function ThermalHistoryPage({ vehicle }: { vehicle: VehicleState }) {
           values={rpmSeries}
           min={0}
           max={5000}
+          reducedMotion={reducedMotion}
+          revealDelay={0}
         />
-        <SparklineCard
-          label={t("car.telemetry.engineLoad")}
-          readout={loadReadout}
-          unit="%"
-          missing={vehicle.engineLoadPct === null}
-          values={loadSeries}
-          min={0}
-          max={100}
-        />
+        {showFuelRate ? (
+          <SparklineCard
+            label={t("car.telemetry.fuelRate")}
+            readout={fuelRateReadout}
+            unit="L/h"
+            missing={vehicle.fuelRateLph === null}
+            values={fuelSeries}
+            min={0}
+            max={18}
+            reducedMotion={reducedMotion}
+            revealDelay={0.07}
+          />
+        ) : (
+          <SparklineCard
+            label={t("car.telemetry.engineLoad")}
+            readout={loadReadout}
+            unit="%"
+            missing={vehicle.engineLoadPct === null}
+            values={loadSeries}
+            min={0}
+            max={100}
+            reducedMotion={reducedMotion}
+            revealDelay={0.07}
+          />
+        )}
         <SparklineCard
           label={t("car.telemetry.coolantTemp")}
           readout={coolantReadout}
@@ -384,6 +510,8 @@ export function ThermalHistoryPage({ vehicle }: { vehicle: VehicleState }) {
           min={40}
           max={115}
           referenceValue={COOLANT_REF_C}
+          reducedMotion={reducedMotion}
+          revealDelay={0.14}
         />
       </div>
     </div>

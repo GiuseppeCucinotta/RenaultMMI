@@ -5,6 +5,7 @@ import {
   CornerUpRight,
   Flame,
   Lightbulb,
+  OctagonAlert,
   Snowflake,
   Sun,
   SunDim,
@@ -33,6 +34,7 @@ const CONSUMER_LABEL: Record<ElectricalConsumerId, TranslationKey> = {
   high_beam: "car.telemetry.electrical.consumer.high_beam",
   low_beam: "car.telemetry.electrical.consumer.low_beam",
   fog_front: "car.telemetry.electrical.consumer.fog_front",
+  brakeLights: "car.telemetry.electrical.consumer.brakeLights",
   reverseGear: "car.telemetry.electrical.consumer.reverseGear",
   position: "car.telemetry.electrical.consumer.position",
   indicator_l: "car.telemetry.electrical.consumer.indicator_l",
@@ -47,6 +49,7 @@ const CONSUMER_ICON: Record<ElectricalConsumerId, LucideIcon> = {
   high_beam: Sun,
   low_beam: Lightbulb,
   fog_front: CloudFog,
+  brakeLights: OctagonAlert,
   reverseGear: Undo2,
   position: SunDim,
   indicator_l: CornerUpLeft,
@@ -85,25 +88,27 @@ export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
   const scrollRef = useDragToScroll<HTMLDivElement>();
 
   const summary = evaluateElectricalLoads(vehicle);
-  const [smoothFuelLph, smoothWatts, smoothAmps] = useSmoothedValues(
-    [summary.extraFuelLph, summary.electricalWatts, summary.amps],
+  const [smoothFuelLph, smoothWatts, smoothAmps, smoothTotalFuel] = useSmoothedValues(
+    [summary.extraFuelLph, summary.electricalWatts, summary.amps, summary.totalEngineFuelLph ?? 0],
     { tauMs: 130, epsilon: 0.002, instant: reducedMotion },
   );
   const smoothRatio = Math.max(0, Math.min(1, smoothFuelLph / ECOMETER_MAX_LPH));
   const fillPct = Math.round(smoothRatio * 1000) / 10;
   const hasLoad = summary.active.length > 0;
   const showFlow = hasLoad && !reducedMotion && fillPct > 1.5;
+  const hasTotalFuel = summary.totalEngineFuelLph !== null;
+  const sharePct = summary.extraFuelLph > 0 ? summary.shareOfTotalPct : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Top section — EcoMeter hero */}
       <section className="shrink-0 border-b border-warm-200/10 pb-3.5">
-        <div className="flex items-end justify-between gap-6">
+        <div className="flex items-end justify-between gap-4">
           <div className="flex min-w-0 flex-col gap-1">
             <span className="truncate text-xs uppercase tracking-[0.2em] text-warm-100/50">
               {t("car.telemetry.electrical.extraFuel")}
             </span>
-            <div className="flex items-baseline gap-2 whitespace-nowrap">
+            <div className="flex min-w-0 items-baseline gap-2 whitespace-nowrap">
               <span
                 className={cn(
                   "text-5xl font-light leading-none tabular-nums tracking-tight transition-colors duration-200",
@@ -113,23 +118,52 @@ export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
                 {formatExtraFuel(smoothFuelLph)}
               </span>
               <span className="text-lg text-warm-100/50">L/h</span>
+              {sharePct !== null && (
+                <span className="ml-1 self-center truncate rounded-full border border-warm-200/15 bg-warm-100/[0.06] px-2 py-0.5 text-xs font-medium tracking-normal text-warm-200/80 tabular-nums">
+                  {t("car.telemetry.electrical.shareOfTotal", { pct: sharePct })}
+                </span>
+              )}
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-col items-end gap-1 text-right">
-            <span className="text-xs uppercase tracking-[0.2em] text-warm-100/50">
-              {t("car.telemetry.electrical.electricalLoad")}
-            </span>
-            <div className="flex items-baseline gap-1.5 whitespace-nowrap text-2xl font-light leading-none tabular-nums tracking-tight">
-              <span className={cn("transition-colors duration-200", hasLoad ? "text-warm-50" : "text-warm-100/30")}>
-                {Math.round(smoothWatts)}
+          <div className="flex shrink-0 items-end gap-4">
+            {hasTotalFuel && (
+              <>
+                <div className="flex shrink-0 flex-col items-end gap-1 text-right">
+                  <span className="text-xs uppercase tracking-[0.2em] text-warm-100/50">
+                    {t("car.telemetry.electrical.totalFuel")}
+                  </span>
+                  <div className="flex items-baseline gap-1.5 whitespace-nowrap text-2xl font-light leading-none tabular-nums tracking-tight">
+                    <span
+                      className={cn(
+                        "transition-colors duration-200",
+                        smoothTotalFuel > 0.005 ? "text-warm-50" : "text-warm-100/35",
+                      )}
+                    >
+                      {Math.max(0, smoothTotalFuel).toFixed(2)}
+                    </span>
+                    <span className="text-base text-warm-100/45">L/h</span>
+                  </div>
+                </div>
+                <span aria-hidden="true" className="h-9 w-px shrink-0 bg-warm-200/10" />
+              </>
+            )}
+
+            <div className="flex shrink-0 flex-col items-end gap-1 text-right">
+              <span className="text-xs uppercase tracking-[0.2em] text-warm-100/50">
+                {t("car.telemetry.electrical.electricalLoad")}
               </span>
-              <span className="text-base text-warm-100/45">W</span>
-              <span className="px-0.5 text-base text-warm-100/30">·</span>
-              <span className={cn("transition-colors duration-200", hasLoad ? "text-warm-50" : "text-warm-100/30")}>
-                {smoothAmps.toFixed(1)}
-              </span>
-              <span className="text-base text-warm-100/45">A</span>
+              <div className="flex items-baseline gap-1.5 whitespace-nowrap text-2xl font-light leading-none tabular-nums tracking-tight">
+                <span className={cn("transition-colors duration-200", hasLoad ? "text-warm-50" : "text-warm-100/30")}>
+                  {Math.round(smoothWatts)}
+                </span>
+                <span className="text-base text-warm-100/45">W</span>
+                <span className="px-0.5 text-base text-warm-100/30">·</span>
+                <span className={cn("transition-colors duration-200", hasLoad ? "text-warm-50" : "text-warm-100/30")}>
+                  {smoothAmps.toFixed(1)}
+                </span>
+                <span className="text-base text-warm-100/45">A</span>
+              </div>
             </div>
           </div>
         </div>

@@ -1,34 +1,70 @@
-import { CircleSlash2, Check, Smartphone } from "lucide-react";
+import { useMemo } from "react";
+import { AlertTriangle, Check, CircleSlash2, Smartphone } from "lucide-react";
 import { motion, useReducedMotion } from "framer-motion";
-import { Card, CardContent } from "@/components/ui/card";
-import { useI18n } from "@/i18n";
-import { useBluetoothContext } from "@/context/bluetooth";
+
+import FuelIcon from "@/assets/icons/homeIcons/fuelConsumptionIcon.svg";
 import carWireframe from "@/assets/modus_wireframe.png";
-import FuelIcon from "@/assets/icons/homeIcons/fuelConsumptionIcon.svg"
+import { Card, CardContent } from "@/components/ui/card";
+import { CarStage } from "@/components/views/car/CarStage";
+import { useBluetoothContext } from "@/context/bluetooth";
+import { useMaintenance } from "@/hooks/useMaintenance";
+import { useVehicle } from "@/hooks/useVehicle";
+import { useI18n } from "@/i18n";
+import { overdueCount } from "@/lib/car/maintenance";
+import type { StageTarget } from "@/lib/car/sections";
+import { fuelLevelPercent, issueParts, NO_READING, vehicleIssues, vehicleScene } from "@/lib/car/vehicle";
+import { cn } from "@/lib/utils";
 
 export interface CarStatusProps {
-  fuelLevel?: number;
+  fuelLevel?: number | null;
   consumption?: number;
   vehicleStatus?: string;
   /** Opens the Car app; the whole card is the hit area. */
   onOpen?: () => void;
 }
 
-const defaultFuel = 72;
-const defaultConsumption = 4.1;
+/** Placeholder average consumption until trip-service connects to the live CAN fuel counter. */
+const PLACEHOLDER_CONSUMPTION = 4.1;
+
+/**
+ * Framed for the Home Car card (~511 × 400 px): the Grand Modus enters from the right beside the
+ * stats column with clean vertical margins, live doors/lamps/steering, and zero idle GPU cost.
+ */
+const HOME_CARD_TARGET: StageTarget = {
+  pose: { position: [2.68, 0.92, 3.98], target: [-1.62, 0.64, 1.09] },
+  highlight: [],
+  open: [],
+  still: true,
+};
 
 export function CarStatus({
-  fuelLevel = defaultFuel,
-  consumption = defaultConsumption,
+  fuelLevel,
+  consumption = PLACEHOLDER_CONSUMPTION,
   vehicleStatus,
   onOpen,
 }: CarStatusProps) {
   const reduceMotion = useReducedMotion();
   const { t } = useI18n();
-  const status = vehicleStatus ?? t("car.statusOk");
+  const vehicle = useVehicle();
+  const maintenance = useMaintenance();
   const { mode, state: bluetooth } = useBluetoothContext();
-  // Placeholder until the final artwork (design §7.2): only a real, connected
-  // primary phone shows here, never the browser mock.
+
+  const scene = useMemo(() => vehicleScene(vehicle), [vehicle]);
+  const issues = useMemo(() => vehicleIssues(vehicle), [vehicle]);
+  const problems = useMemo(() => issueParts(issues), [issues]);
+
+  const fuelPct = fuelLevel !== undefined ? fuelLevel : fuelLevelPercent(vehicle.fuelLevelRaw);
+  const problemCount = issues.length + overdueCount(maintenance.list);
+  const hasProblems = vehicleStatus === undefined && problemCount > 0;
+  const status =
+    vehicleStatus ??
+    (problemCount === 0
+      ? t("car.status.ok")
+      : problemCount === 1
+        ? t("car.status.problem")
+        : t("car.status.problems", { count: problemCount }));
+
+  // Only a real, connected primary phone shows here, never the browser mock.
   const phone =
     mode === "service"
       ? (bluetooth.devices.find((device) => device.primary && device.connected) ?? null)
@@ -49,45 +85,81 @@ export function CarStatus({
         className="h-full"
       >
         <Card className="relative h-full border border-white/10 rounded-[20px] bg-[#0a0a0a]/10 backdrop-blur-md overflow-hidden">
-          <CardContent className="flex h-full p-6 gap-6">
-            <div className="flex flex-col justify-between h-full w-1/2">
+          {/* Live 3D Grand Modus filling the card behind the stats (right half visible) */}
+          <div className="pointer-events-none absolute inset-0">
+            <CarStage
+              target={HOME_CARD_TARGET}
+              scene={scene}
+              problems={problems}
+              label={t("car.stageAlt")}
+              className="h-full w-full"
+              fallback={
+                <img
+                  src={carWireframe}
+                  alt={t("car.wireframeAlt")}
+                  className="absolute bottom-0 right-0 h-full w-1/2 object-contain scale-[2.4]"
+                />
+              }
+            />
+          </div>
+
+          <CardContent className="relative z-10 flex h-full p-6 gap-6 pointer-events-none">
+            <div className="flex flex-col justify-between h-full w-3/5">
               {/* Stats */}
               <div className="flex flex-col gap-4">
-                {/* Fuel */}
+                {/* Fuel (real CAN 0x5C5 FUEL_LEVEL_RAW, `--` when unreported) */}
                 <motion.div {...statEntrance(0.1)} className="flex items-center gap-3">
                   <img
                     src={FuelIcon}
+                    alt=""
                     className="w-9 h-9 text-warm-300 shrink-0"
                   />
-                  <span className="text-2xl font-extrabold text-warm-300 tracking-tight">
-                    {fuelLevel}%
+                  <span
+                    className={cn(
+                      "text-2xl font-extrabold tabular-nums tracking-tight whitespace-nowrap",
+                      fuelPct === null ? "text-warm-300/40" : "text-warm-300",
+                    )}
+                  >
+                    {fuelPct === null ? NO_READING : `${fuelPct}%`}
                   </span>
                 </motion.div>
 
-                {/* Consumption */}
+                {/* Consumption (placeholder until trip-service integrates CAN fuel counter) */}
                 <motion.div {...statEntrance(0.18)} className="flex items-center gap-3">
                   <CircleSlash2
                     className="w-9 h-9 text-warm-300 shrink-0"
                     strokeWidth={2}
                   />
-                  <span className="text-2xl font-extrabold text-warm-300 -tight">
+                  <span className="text-2xl font-extrabold tabular-nums text-warm-300 tracking-tight whitespace-nowrap">
                     {consumption.toFixed(1)} l/100km
                   </span>
                 </motion.div>
 
-                {/* Status */}
+                {/* Status (real vehicle issues + overdue maintenance) */}
                 <motion.div {...statEntrance(0.26)} className="flex items-center gap-3">
-                  <Check
-                    className="w-9 h-9 text-warm-300 shrink-0"
-                    strokeWidth={2}
-                  />
-                  <span className="text-2xl font-extrabold text-warm-300 tracking-tight">
+                  {hasProblems ? (
+                    <AlertTriangle
+                      className="w-9 h-9 text-red-400 shrink-0"
+                      strokeWidth={2}
+                    />
+                  ) : (
+                    <Check
+                      className="w-9 h-9 text-warm-300 shrink-0"
+                      strokeWidth={2}
+                    />
+                  )}
+                  <span
+                    className={cn(
+                      "text-2xl font-extrabold tracking-tight whitespace-nowrap transition-colors duration-300",
+                      hasProblems ? "text-red-400" : "text-warm-300",
+                    )}
+                  >
                     {status}
                   </span>
                 </motion.div>
               </div>
 
-              {/* Car title at bottom-left — much bigger */}
+              {/* Car title at bottom-left */}
               <motion.h2
                 initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 14 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -97,20 +169,6 @@ export function CarStatus({
                 {t("car.title")}
               </motion.h2>
             </div>
-
-            {/* RIGHT: Wireframe image — large, spills outside card to the right */}
-            <motion.div
-              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 56 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ type: "spring", stiffness: 180, damping: 26, delay: 0.22 }}
-              className="flex-1 relative overflow-visible"
-            >
-              <img
-                src={carWireframe}
-                alt={t("car.wireframeAlt")}
-                className="absolute bottom-0 right-0 w-full h-full object-contain scale-[3.5] "
-              />
-            </motion.div>
           </CardContent>
 
           {/* The ring is inset: the card clips its overflow, so an outside ring would be cut off. */}
@@ -119,7 +177,7 @@ export function CarStatus({
               type="button"
               onClick={onOpen}
               aria-label={t("car.openApp")}
-              className="absolute inset-0 z-1 cursor-pointer rounded-[20px] focus-visible:outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-warm-500/80"
+              className="absolute inset-0 z-20 cursor-pointer rounded-[20px] focus-visible:outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-warm-500/80"
             />
           )}
 
@@ -127,7 +185,7 @@ export function CarStatus({
             <div
               role="status"
               aria-label={t("car.phoneConnected", { name: phone.name })}
-              className="absolute bottom-4 right-5 z-10 flex max-w-[60%] items-center gap-2 rounded-full bg-warm-950/70 px-3 py-1.5 text-warm-300 backdrop-blur-sm"
+              className="pointer-events-none absolute bottom-4 right-5 z-30 flex max-w-[60%] items-center gap-2 rounded-full bg-warm-950/70 px-3 py-1.5 text-warm-300 backdrop-blur-sm"
             >
               <Smartphone className="size-5 shrink-0" strokeWidth={2} aria-hidden="true" />
               <span className="truncate text-base font-semibold tracking-tight">{phone.name}</span>

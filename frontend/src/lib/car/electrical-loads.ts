@@ -1,9 +1,10 @@
 /**
  * On-demand electrical & auxiliary load estimation (EcoMeter) for the Renault Grand Modus 1.5 dCi.
  *
- * Pure derivation from `VehicleState` (`climate`, `lights`, `reverseGear`, `batteryVolts`) — zero
- * timers, zero background work. Estimates alternator electrical load, belt-driven A/C mechanical
- * load, and the resulting extra fuel consumption in L/h.
+ * Pure derivation from `VehicleState` (`climate`, `lights`, `pedals.brake`, `reverseGear`,
+ * `batteryVolts`, `fuelRateLph`) — zero timers, zero background work. Estimates alternator
+ * electrical load, belt-driven A/C mechanical load, extra fuel consumption in L/h, and share of
+ * live CAN total engine fuel flow.
  */
 import type { VehicleState } from "./vehicle";
 
@@ -16,6 +17,9 @@ export const NOMINAL_VOLTAGE = 13.8;
 /** Minimum plausible battery voltage accepted for current (A) calculation. */
 const MIN_VALID_VOLTAGE = 6;
 
+/** Minimum live engine fuel flow (L/h) required to compute a meaningful accessory share %. */
+const MIN_SHARE_FUEL_LPH = 0.05;
+
 /**
  * Accessories reported on the CAN bus (`grand_modus.dbc` → `VehicleState`), ordered from heaviest
  * to lightest load.
@@ -27,6 +31,7 @@ export const ELECTRICAL_CONSUMER_IDS = [
   "high_beam",
   "low_beam",
   "fog_front",
+  "brakeLights",
   "reverseGear",
   "position",
   "indicator_l",
@@ -70,6 +75,10 @@ export interface ElectricalLoadSummary {
   /** Normalized EcoMeter fill in `0 … 1` (`clamp(extraFuelLph / ECOMETER_MAX_LPH, 0, 1)`). */
   ecoRatio: number;
   severity: LoadSeverity;
+  /** Instantaneous total engine fuel flow in L/h from CAN (`0x551`), or `null` when unavailable. */
+  totalEngineFuelLph: number | null;
+  /** Share of current engine fuel burn caused by active accessories (`0 … 100`), or `null` when unavailable/cut. */
+  shareOfTotalPct: number | null;
 }
 
 const spec = (
@@ -93,6 +102,7 @@ export const ELECTRICAL_CONSUMERS: Readonly<Record<ElectricalConsumerId, Electri
   high_beam: spec("high_beam", 110, 0, 0.06),
   low_beam: spec("low_beam", 110, 0, 0.06),
   fog_front: spec("fog_front", 110, 0, 0.06),
+  brakeLights: spec("brakeLights", 63, 0, 0.03),
   reverseGear: spec("reverseGear", 42, 0, 0.02),
   position: spec("position", 25, 0, 0.01),
   indicator_l: spec("indicator_l", 25, 0, 0.01),
@@ -108,6 +118,8 @@ function isConsumerActive(vehicle: VehicleState, id: ElectricalConsumerId): bool
       return vehicle.climate.rearDefroster;
     case "fanActive":
       return vehicle.climate.fanActive;
+    case "brakeLights":
+      return vehicle.pedals.brake;
     case "reverseGear":
       return vehicle.reverseGear;
     case "high_beam":
@@ -168,6 +180,16 @@ export function evaluateElectricalLoads(vehicle: VehicleState): ElectricalLoadSu
       : NOMINAL_VOLTAGE;
   const amps = electricalWatts / voltage;
   const extraFuelLph = Math.round(rawFuelLph * 100) / 100;
+  const totalEngineFuelLph =
+    vehicle.fuelRateLph !== null && Number.isFinite(vehicle.fuelRateLph) && vehicle.fuelRateLph >= 0
+      ? vehicle.fuelRateLph
+      : null;
+  const shareOfTotalPct =
+    totalEngineFuelLph !== null && totalEngineFuelLph > MIN_SHARE_FUEL_LPH && extraFuelLph > 0
+      ? Math.min(100, Math.round((extraFuelLph / totalEngineFuelLph) * 100))
+      : totalEngineFuelLph !== null && extraFuelLph === 0
+        ? 0
+        : null;
 
   return {
     active,
@@ -179,5 +201,7 @@ export function evaluateElectricalLoads(vehicle: VehicleState): ElectricalLoadSu
     extraFuelLph,
     ecoRatio: ecoRatioFor(extraFuelLph),
     severity: loadSeverityFor(extraFuelLph),
+    totalEngineFuelLph,
+    shareOfTotalPct,
   };
 }

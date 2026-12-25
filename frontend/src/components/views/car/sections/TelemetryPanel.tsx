@@ -4,6 +4,7 @@ import { useI18n, type TranslationKey } from "@/i18n";
 import { NO_READING, vehicleReadouts, type ReadoutId } from "@/lib/car/vehicle";
 import { cn } from "@/lib/utils";
 
+import { DynamicsPage } from "../telemetry/DynamicsPage";
 import { ElectricalLoadsPage } from "../telemetry/ElectricalLoadsPage";
 import { SportDisplaysPage } from "../telemetry/SportDisplaysPage";
 import { ThermalHistoryPage } from "../telemetry/ThermalHistoryPage";
@@ -19,11 +20,12 @@ const READOUT_LABEL: Record<ReadoutId, TranslationKey> = {
 };
 
 /**
- * The car's live telemetry, paged across four views:
+ * The car's live telemetry, paged across five views:
  * 1. Primary live readouts (RPM, speed, load, coolant, intake, battery)
- * 2. BMW M-inspired Sport Displays (kW & Nm, computed only while open)
- * 3. Live 60s sparklines + Thermal & Engine Health (1 Hz decoupled ring buffer)
- * 4. Electrical loads / EcoMeter (evaluated on demand while open)
+ * 2. BMW M / F10 6WB-inspired Sport Displays (kW & Nm from CAN fuel flow / OBD load / throttle)
+ * 3. Live 60s sparklines + Thermal & Engine Health (coolant, outside temp, intake, battery/alt)
+ * 4. Electrical loads / EcoMeter (accessories + brake lights vs. live total engine fuel burn)
+ * 5. Dynamics & Chassis (steering wheel angle, JR5 estimated gear, 3 pedals, 4 ABS wheel speeds)
  */
 export function TelemetryPanel({ vehicle }: CarPanelProps) {
   const { t } = useI18n();
@@ -71,6 +73,11 @@ export function TelemetryPanel({ vehicle }: CarPanelProps) {
       id: "electrical",
       label: t("car.telemetry.page.electrical"),
       content: <ElectricalLoadsPage vehicle={vehicle} />,
+    },
+    {
+      id: "dynamics",
+      label: t("car.telemetry.page.dynamics"),
+      content: <DynamicsPage vehicle={vehicle} />,
     },
   ];
 

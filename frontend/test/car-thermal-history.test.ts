@@ -10,6 +10,8 @@ import {
   coolantStatus,
   HISTORY_CAPACITY,
   intakeStatus,
+  latestSparklinePoint,
+  outsideStatus,
   sampleFromVehicle,
   sparklineY,
   type TelemetrySample,
@@ -24,8 +26,10 @@ const withVehicle = (patch: Partial<VehicleState>): VehicleState => ({
 const makeSample = (rpm: number): TelemetrySample => ({
   rpm,
   engineLoadPct: rpm > 0 ? 35 : null,
+  fuelRateLph: rpm > 0 ? 4.4 : null,
   coolantTempC: 88,
   intakeTempC: 32,
+  outsideTempC: 18,
 });
 
 describe("telemetry history ring buffer", () => {
@@ -33,21 +37,27 @@ describe("telemetry history ring buffer", () => {
     assert.deepEqual(sampleFromVehicle(PARKED_VEHICLE), {
       rpm: 0,
       engineLoadPct: null,
+      fuelRateLph: null,
       coolantTempC: null,
       intakeTempC: null,
+      outsideTempC: null,
     });
 
     const driving = withVehicle({
       rpm: 2450,
       engineLoadPct: 48,
+      fuelRateLph: 5.2,
       coolantTempC: 91,
       intakeTempC: 37,
+      outsideTempC: 14,
     });
     assert.deepEqual(sampleFromVehicle(driving), {
       rpm: 2450,
       engineLoadPct: 48,
+      fuelRateLph: 5.2,
       coolantTempC: 91,
       intakeTempC: 37,
+      outsideTempC: 14,
     });
   });
 
@@ -172,6 +182,15 @@ describe("sparkline SVG path generation", () => {
     assert.equal(sparklineY(0, 75, 40, 115), 75);
     assert.equal(sparklineY(150, 75, 40, 115), 0);
   });
+
+  test("latestSparklinePoint locates the newest valid sample and skips trailing nulls", () => {
+    const opts = { width: 400, height: 100, min: 0, max: 100, capacity: 5 };
+    assert.equal(latestSparklinePoint([], opts), null);
+    assert.equal(latestSparklinePoint([null, null], opts), null);
+    assert.deepEqual(latestSparklinePoint([50], opts), { x: 400, y: 50 });
+    assert.deepEqual(latestSparklinePoint([20, 40, 60, null], opts), { x: 300, y: 40 });
+    assert.deepEqual(latestSparklinePoint([20, 40, 60, 80, 100], opts), { x: 400, y: 0 });
+  });
 });
 
 describe("thermal & electrical health classifiers", () => {
@@ -195,6 +214,21 @@ describe("thermal & electrical health classifiers", () => {
     assert.equal(coolantProgress(90), 0.625);
     assert.equal(coolantProgress(120), 1);
     assert.equal(coolantProgress(135), 1);
+  });
+
+  test("outsideStatus classifies unknown, freezing (<= 3 °C), normal (<= 32 °C), and hot (> 32 °C)", () => {
+    assert.equal(outsideStatus(null), "unknown");
+    assert.equal(outsideStatus(Number.NaN), "unknown");
+    assert.equal(outsideStatus(Number.NEGATIVE_INFINITY), "unknown");
+    assert.equal(outsideStatus(-6), "freezing");
+    assert.equal(outsideStatus(0), "freezing");
+    assert.equal(outsideStatus(3), "freezing");
+    assert.equal(outsideStatus(3.1), "normal");
+    assert.equal(outsideStatus(4), "normal");
+    assert.equal(outsideStatus(20), "normal");
+    assert.equal(outsideStatus(32), "normal");
+    assert.equal(outsideStatus(32.1), "hot");
+    assert.equal(outsideStatus(40), "hot");
   });
 
   test("intakeStatus classifies unknown, normal, and warm (heat soak > 50 °C)", () => {
@@ -230,13 +264,34 @@ describe("thermal & electrical health classifiers", () => {
     assert.equal(batteryStatus(15.4, 3000), "overvoltage");
   });
 
+  test("batteryStatus respects explicit engineRunning flag over rpm", () => {
+    assert.equal(batteryStatus(null, 0, true), "unknown");
+    assert.equal(batteryStatus(null, 1500, false), "unknown");
+
+    // CAN ENGINE_RUNNING = true even when rpm is 0 -> alternator thresholds apply
+    assert.equal(batteryStatus(12.6, 0, true), "alternatorLow");
+    assert.equal(batteryStatus(14.2, 0, true), "charging");
+    assert.equal(batteryStatus(15.1, 0, true), "overvoltage");
+
+    // CAN ENGINE_RUNNING = false even when rpm > 0 -> standby thresholds apply
+    assert.equal(batteryStatus(11.9, 900, false), "low");
+    assert.equal(batteryStatus(12.6, 900, false), "ok");
+    assert.equal(batteryStatus(13.1, 900, false), "high");
+  });
+
   test("all thermal status translation keys exist in en and it", () => {
     const keys = [
+      "car.telemetry.outsideTemp",
+      "car.telemetry.fuelRate",
       "car.telemetry.thermal.window",
       "car.telemetry.thermal.coolant.unknown",
       "car.telemetry.thermal.coolant.cold",
       "car.telemetry.thermal.coolant.optimal",
       "car.telemetry.thermal.coolant.hot",
+      "car.telemetry.thermal.outside.unknown",
+      "car.telemetry.thermal.outside.freezing",
+      "car.telemetry.thermal.outside.normal",
+      "car.telemetry.thermal.outside.hot",
       "car.telemetry.thermal.intake.unknown",
       "car.telemetry.thermal.intake.normal",
       "car.telemetry.thermal.intake.warm",

@@ -7,14 +7,28 @@
  *   - Peak torque: 200 Nm @ 1900 rpm (turbo plateau ~1750–2500 rpm)
  *   - Redline: ~4600 rpm, tapering off past 5200 rpm
  *
- * Without a direct torque PID on the bus, instantaneous torque is approximated by scaling the
- * full-load torque envelope by OBD calculated engine load (`engineLoadPct`, 0–100%), and power
- * follows from P(kW) = T(Nm) × rpm / 9549.
+ * Signal priority (CAN-first):
+ *   1. Real CAN fuel flow (`fuelRateLph` from `0x551`) converted via diesel brake thermal efficiency
+ *      and bounded by the 1.5 dCi full-load envelope (+8% headroom).
+ *   2. OBD-II calculated engine load (`engineLoadPct`, 0–100%) scaling the full-load torque curve.
+ *   3. CAN accelerator pedal (`pedals.throttlePct` from `0x181`) while the engine is running.
  */
 import { NO_READING, type VehicleState } from "./vehicle";
 
 /** SI conversion factor: P(kW) = T(Nm) × rpm / 9549. */
 export const KW_TORQUE_DIVISOR = 9549;
+
+/** Baseline parasitic/idle diesel fuel flow in L/h (verified ~0.64 L/h at idle on the K9K). */
+export const IDLE_FUEL_BASELINE_LPH = 0.6;
+
+/**
+ * Net diesel fuel-flow to brake-power factor in kW per L/h
+ * (~36% brake thermal efficiency × 9.8 kWh/L diesel LHV → ~18.5 L/h at 63 kW full load).
+ */
+export const DIESEL_KW_PER_LPH = 3.52;
+
+/** Slight headroom (+8%) above nominal rated curve so cold-air/remap spikes can enter the red zone. */
+const FUEL_ENVELOPE_HEADROOM = 1.08;
 
 export interface TorqueCurvePoint {
   readonly rpm: number;
@@ -71,23 +85,70 @@ export function fullLoadTorqueNm(rpm: number): number {
   return 0;
 }
 
+/** Telemetry signal driving Sport Displays (`null` when no suitable source is available). */
+export type SportSource = "fuel" | "load" | "throttle" | null;
+
 export interface SportOutput {
-  /** False when `engineLoadPct` is absent; UI shows `--` and parks the needles at zero. */
+  /** False when no power/torque signal is available; UI shows `--` and parks the needles at zero. */
   available: boolean;
+  /** Signal source used for this estimate, or `null` when unavailable. */
+  source: SportSource;
   powerKw: number | null;
   torqueNm: number | null;
 }
 
-/** Estimated instantaneous power (kW) and torque (Nm) from rpm and calculated engine load. */
-export function sportOutput(vehicle: Pick<VehicleState, "rpm" | "engineLoadPct">): SportOutput {
-  if (vehicle.engineLoadPct === null || !Number.isFinite(vehicle.engineLoadPct)) {
-    return { available: false, powerKw: null, torqueNm: null };
-  }
+export type SportInput = Pick<VehicleState, "rpm" | "engineLoadPct"> &
+  Partial<Pick<VehicleState, "fuelRateLph" | "pedals" | "engineRunning">>;
+
+/**
+ * Estimated instantaneous power (kW) and torque (Nm) using CAN-first signal priority:
+ *   1. Real CAN fuel flow (`fuelRateLph` from `0x551`)
+ *   2. OBD-II calculated engine load (`engineLoadPct`)
+ *   3. CAN accelerator pedal (`pedals.throttlePct` from `0x181`) while `engineRunning` is true
+ */
+export function sportOutput(vehicle: SportInput): SportOutput {
   const rpm = Number.isFinite(vehicle.rpm) && vehicle.rpm > 0 ? vehicle.rpm : 0;
-  const load = clamp(vehicle.engineLoadPct, 0, 100);
-  const torqueNm = fullLoadTorqueNm(rpm) * (load / 100);
-  const powerKw = (torqueNm * rpm) / KW_TORQUE_DIVISOR;
-  return { available: true, powerKw, torqueNm };
+
+  // Priority 1: Real CAN fuel flow (L/h)
+  if (
+    vehicle.fuelRateLph !== null &&
+    vehicle.fuelRateLph !== undefined &&
+    Number.isFinite(vehicle.fuelRateLph)
+  ) {
+    if (rpm <= 0) {
+      return { available: true, source: "fuel", powerKw: 0, torqueNm: 0 };
+    }
+    const baseline = IDLE_FUEL_BASELINE_LPH * (0.7 + 0.3 * clamp(rpm / 1000, 0, 3));
+    const netLph = Math.max(0, vehicle.fuelRateLph - baseline);
+    const rawPowerKw = netLph * DIESEL_KW_PER_LPH;
+    const maxTorque = fullLoadTorqueNm(rpm);
+    const maxPower = (maxTorque * rpm) / KW_TORQUE_DIVISOR;
+    const powerKw = clamp(rawPowerKw, 0, maxPower * FUEL_ENVELOPE_HEADROOM);
+    const torqueNm = clamp((powerKw * KW_TORQUE_DIVISOR) / rpm, 0, maxTorque * FUEL_ENVELOPE_HEADROOM);
+    return { available: true, source: "fuel", powerKw, torqueNm };
+  }
+
+  // Priority 2: OBD-II calculated engine load (%)
+  if (vehicle.engineLoadPct !== null && Number.isFinite(vehicle.engineLoadPct)) {
+    const load = clamp(vehicle.engineLoadPct, 0, 100);
+    const torqueNm = fullLoadTorqueNm(rpm) * (load / 100);
+    const powerKw = (torqueNm * rpm) / KW_TORQUE_DIVISOR;
+    return { available: true, source: "load", powerKw, torqueNm };
+  }
+
+  // Priority 3: CAN accelerator pedal while engine is running
+  if (
+    vehicle.engineRunning === true &&
+    vehicle.pedals &&
+    Number.isFinite(vehicle.pedals.throttlePct)
+  ) {
+    const throttle = clamp(vehicle.pedals.throttlePct, 0, 100);
+    const torqueNm = fullLoadTorqueNm(rpm) * (throttle / 100);
+    const powerKw = (torqueNm * rpm) / KW_TORQUE_DIVISOR;
+    return { available: true, source: "throttle", powerKw, torqueNm };
+  }
+
+  return { available: false, source: null, powerKw: null, torqueNm: null };
 }
 
 export interface SportPeaks {
@@ -117,6 +178,22 @@ export function nextSportPeaks(current: SportPeaks, output: SportOutput): SportP
 export function formatSportValue(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return NO_READING;
   return String(Math.round(value));
+}
+
+/**
+ * Hysteresis-stabilized integer rounding for distraction-free driving readouts: once displaying
+ * `current`, the reading only steps to a new integer once `next` moves past `0.5 + deadband` from
+ * `current`, preventing rapid `34 ↔ 35` flicker when hovering near a `.5` boundary.
+ */
+export function stableRoundedValue(
+  current: number | null,
+  next: number | null,
+  deadband = 0.35,
+): number | null {
+  if (next === null || !Number.isFinite(next)) return null;
+  if (current === null || !Number.isFinite(current)) return Math.round(next);
+  if (Math.abs(next - current) < 0.5 + deadband) return current;
+  return Math.round(next);
 }
 
 // ---------------------------------------------------------------- gauge geometry
@@ -261,8 +338,8 @@ export interface TickLabelEmphasis {
 
 /**
  * BMW F10 (6WB Black Panel) dynamic scale lens: as the needle approaches a major scale number,
- * that number smoothly magnifies and illuminates, while numbers already behind the needle dim
- * slightly so visual focus stays locked on the live reading.
+ * that number strongly magnifies and illuminates, while numbers behind the needle dim noticeably
+ * and distant upcoming numbers stay understated so focus stays locked on the live reading.
  */
 export function tickLabelEmphasis(
   tickValue: number,
@@ -271,19 +348,19 @@ export function tickLabelEmphasis(
   available: boolean,
 ): TickLabelEmphasis {
   if (!available || !Number.isFinite(needleValue) || step <= 0) {
-    return { focus: 0, scale: 1, opacity: 0.34, passed: false };
+    return { focus: 0, scale: 1, opacity: 0.28, passed: false };
   }
 
-  const radius = step * 1.15;
+  const radius = step * 1.05;
   const dist = Math.abs(tickValue - needleValue);
   const raw = dist >= radius ? 0 : 0.5 * (1 + Math.cos((Math.PI * dist) / radius));
   const focus = raw * raw;
   const passed = tickValue < needleValue - 1e-6;
-  const baseOpacity = passed ? 0.28 : 0.58;
+  const baseOpacity = passed ? 0.16 : 0.36;
 
   return {
     focus,
-    scale: 1 + focus * 0.52,
+    scale: 1 + focus * 0.72,
     opacity: baseOpacity + focus * (1 - baseOpacity),
     passed,
   };

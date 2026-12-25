@@ -24,6 +24,9 @@ const withConsumer = (id: ElectricalConsumerId, base: VehicleState = PARKED_VEHI
   if (id === "airConditioning" || id === "rearDefroster" || id === "fanActive") {
     return { ...base, climate: { ...base.climate, [id]: true } };
   }
+  if (id === "brakeLights") {
+    return { ...base, pedals: { ...base.pedals, brake: true } };
+  }
   if (id === "reverseGear") {
     return { ...base, reverseGear: true };
   }
@@ -45,6 +48,8 @@ describe("electrical loads: parked / all-off car", () => {
     assert.equal(summary.extraFuelLph, 0);
     assert.equal(summary.ecoRatio, 0);
     assert.equal(summary.severity, "idle");
+    assert.equal(summary.totalEngineFuelLph, null);
+    assert.equal(summary.shareOfTotalPct, null);
     assert.equal(formatExtraFuel(summary.extraFuelLph), "+0.00");
   });
 });
@@ -57,6 +62,7 @@ describe("electrical loads: individual accessories", () => {
     high_beam: { electrical: 110, mechanical: 0, fuel: 0.06 },
     low_beam: { electrical: 110, mechanical: 0, fuel: 0.06 },
     fog_front: { electrical: 110, mechanical: 0, fuel: 0.06 },
+    brakeLights: { electrical: 63, mechanical: 0, fuel: 0.03 },
     reverseGear: { electrical: 42, mechanical: 0, fuel: 0.02 },
     position: { electrical: 25, mechanical: 0, fuel: 0.01 },
     indicator_l: { electrical: 25, mechanical: 0, fuel: 0.01 },
@@ -92,11 +98,13 @@ describe("electrical loads: sorting & combined totals", () => {
     const vehicle = withConsumers([
       "fog_rear",
       "position",
+      "fog_front",
       "low_beam",
       "fanActive",
       "rearDefroster",
       "airConditioning",
       "reverseGear",
+      "brakeLights",
     ]);
     const summary = evaluateElectricalLoads(vehicle);
     assert.deepEqual(
@@ -104,8 +112,10 @@ describe("electrical loads: sorting & combined totals", () => {
       [
         "airConditioning", // 0.45 L/h, 1400 W
         "rearDefroster",   // 0.13 L/h, 240 W
-        "fanActive",       // 0.06 L/h, 120 W (beats low_beam on totalWatts)
+        "fanActive",       // 0.06 L/h, 120 W (beats low_beam & fog_front on totalWatts)
         "low_beam",        // 0.06 L/h, 110 W
+        "fog_front",       // 0.06 L/h, 110 W
+        "brakeLights",     // 0.03 L/h, 63 W (sorts between fog_front and reverseGear)
         "reverseGear",     // 0.02 L/h, 42 W
         "position",        // 0.01 L/h, 25 W (beats fog_rear on totalWatts)
         "fog_rear",        // 0.01 L/h, 21 W
@@ -113,14 +123,14 @@ describe("electrical loads: sorting & combined totals", () => {
     );
   });
 
-  test("sums all 11 accessories cleanly without floating-point drift", () => {
+  test("sums all 12 accessories cleanly without floating-point drift", () => {
     const summary = evaluateElectricalLoads(withConsumers(ELECTRICAL_CONSUMER_IDS));
-    assert.equal(summary.active.length, 11);
-    assert.equal(summary.electricalWatts, 1128);
+    assert.equal(summary.active.length, 12);
+    assert.equal(summary.electricalWatts, 1191);
     assert.equal(summary.mechanicalWatts, 1100);
-    assert.equal(summary.totalWatts, 2228);
-    assert.equal(summary.extraFuelLph, 0.88);
-    assert.equal(summary.ecoRatio, 0.88);
+    assert.equal(summary.totalWatts, 2291);
+    assert.equal(summary.extraFuelLph, 0.91);
+    assert.equal(summary.ecoRatio, 0.91);
     assert.equal(summary.severity, "high");
   });
 });
@@ -184,11 +194,54 @@ describe("electrical loads: ecoRatio clamping and severity bands", () => {
   });
 });
 
+describe("electrical loads: CAN total engine fuel & share of current burn", () => {
+  test("computes shareOfTotalPct at idle with A/C active (0.45 / 1.10 → 41%)", () => {
+    const vehicle = withConsumer("airConditioning", withVehicle({ fuelRateLph: 1.1 }));
+    const summary = evaluateElectricalLoads(vehicle);
+    assert.equal(summary.totalEngineFuelLph, 1.1);
+    assert.equal(summary.shareOfTotalPct, 41);
+  });
+
+  test("caps shareOfTotalPct at 100% when estimated accessory draw exceeds live engine burn", () => {
+    const vehicle = withConsumers(["airConditioning", "rearDefroster"], withVehicle({ fuelRateLph: 0.4 }));
+    const summary = evaluateElectricalLoads(vehicle);
+    assert.equal(summary.totalEngineFuelLph, 0.4);
+    assert.equal(summary.shareOfTotalPct, 100);
+  });
+
+  test("reports 0% share when engine fuel flow is known and no accessories are active", () => {
+    const summary = evaluateElectricalLoads(withVehicle({ fuelRateLph: 0.75 }));
+    assert.equal(summary.totalEngineFuelLph, 0.75);
+    assert.equal(summary.shareOfTotalPct, 0);
+  });
+
+  test("returns null total and share when fuelRateLph is null, negative, or non-finite", () => {
+    for (const fuelRateLph of [null, -0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const vehicle = withConsumer("airConditioning", withVehicle({ fuelRateLph }));
+      const summary = evaluateElectricalLoads(vehicle);
+      assert.equal(summary.totalEngineFuelLph, null, `fuelRateLph=${String(fuelRateLph)}`);
+      assert.equal(summary.shareOfTotalPct, null, `fuelRateLph=${String(fuelRateLph)}`);
+    }
+  });
+
+  test("returns null share during engine overrun fuel cut (0.0 L/h) while accessories are active", () => {
+    const vehicle = withConsumers(["brakeLights", "airConditioning"], withVehicle({ fuelRateLph: 0.0 }));
+    const summary = evaluateElectricalLoads(vehicle);
+    assert.equal(summary.totalEngineFuelLph, 0);
+    assert.equal(summary.shareOfTotalPct, null);
+  });
+});
+
 describe("electrical loads: i18n coverage", () => {
-  test("every consumer id has a translation in both en and it", () => {
+  test("every consumer id and fuel summary key has a translation in both en and it", () => {
     assert.equal(Object.keys(ELECTRICAL_CONSUMERS).length, ELECTRICAL_CONSUMER_IDS.length);
     for (const id of ELECTRICAL_CONSUMER_IDS) {
       const key = `car.telemetry.electrical.consumer.${id}` as TranslationKey;
+      for (const locale of ["en", "it"] as const) {
+        assert.ok(getMessage(locale, key), `${key} missing in ${locale}`);
+      }
+    }
+    for (const key of ["car.telemetry.electrical.totalFuel", "car.telemetry.electrical.shareOfTotal"] as const) {
       for (const locale of ["en", "it"] as const) {
         assert.ok(getMessage(locale, key), `${key} missing in ${locale}`);
       }

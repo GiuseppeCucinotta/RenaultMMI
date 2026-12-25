@@ -9,7 +9,7 @@ import {
 } from "@/lib/car/sections";
 import { driveAt, VEHICLE_PRESET_IDS, VEHICLE_PRESETS } from "@/lib/car/simulate";
 import {
-  issueParts, NO_READING, normalizeVehicle, openOpenings, PARKED_VEHICLE, READOUT_IDS, VEHICLE_LIGHT_IDS,
+  fuelLevelPercent, issueParts, NO_READING, normalizeVehicle, openOpenings, PARKED_VEHICLE, READOUT_IDS, VEHICLE_LIGHT_IDS,
   vehicleIssues, vehicleReadouts, vehicleScene, type VehicleState,
 } from "@/lib/car/vehicle";
 import { PRESETS } from "@/lib/wireframe/camera";
@@ -165,10 +165,27 @@ describe("the vehicle state", () => {
     assert.equal(Object.values(scene.lights).filter((level) => level > 0).length, 1);
   });
 
-  test("the reverse lamps follow the gear; the brake lamps have no signal and stay off", () => {
-    const scene = vehicleScene(with_({ reverseGear: true }));
-    assert.equal(scene.lights.reverse, 1);
-    assert.equal(scene.lights.brake, 0);
+  test("reverse lamps follow the gear, brake lamps follow the brake pedal, and steering drives the front wheels", () => {
+    const rev = vehicleScene(with_({ reverseGear: true }));
+    assert.equal(rev.lights.reverse, 1);
+    assert.equal(rev.lights.brake, 0);
+    assert.equal(rev.steerRadians, 0);
+
+    const brakingAndLeft = vehicleScene(with_({
+      pedals: { throttlePct: 0, brake: true, clutch: false },
+      steeringAngleDeg: -160,
+    }));
+    assert.equal(brakingAndLeft.lights.brake, 1);
+    assert.ok(brakingAndLeft.steerRadians > 0, "negative CAN steering angle (left) maps to positive left-turn radians");
+  });
+
+  test("fuelLevelPercent maps CAN FUEL_LEVEL_RAW into 0..100% or null when absent", () => {
+    assert.equal(fuelLevelPercent(null), null);
+    assert.equal(fuelLevelPercent(0), 0);
+    assert.equal(fuelLevelPercent(28), 50);
+    assert.equal(fuelLevelPercent(56), 100);
+    assert.equal(fuelLevelPercent(90), 100);
+    assert.equal(fuelLevelPercent(-5), 0);
   });
 
   test("every lamp the car reports is a lamp of the model", () => {
@@ -263,10 +280,13 @@ describe("made-up cars for the debug panel", () => {
       assert.deepEqual(car.open, start.open);
       assert.deepEqual(car.lights, start.lights);
       assert.equal(car.seatbelt, true);
+      assert.equal(car.engineRunning, true);
       assert.ok(car.speedKmh > 0 && car.speedKmh < 130, `speed ${car.speedKmh}`);
       assert.ok(car.rpm >= 800 && car.rpm <= 4000, `rpm ${car.rpm}`);
       assert.ok(car.engineLoadPct! >= 0 && car.engineLoadPct! <= 100, `load ${car.engineLoadPct}`);
       assert.ok(car.batteryVolts! > 13 && car.batteryVolts! < 15);
+      assert.ok(car.fuelRateLph !== null && car.fuelRateLph >= 0 && car.fuelRateLph < 20);
+      assert.ok(car.wheelSpeedsKmh !== null);
     }
     assert.deepEqual(driveAt(start, 42.5), driveAt(start, 42.5));
     assert.notDeepEqual(driveAt(start, 3), driveAt(start, 9));

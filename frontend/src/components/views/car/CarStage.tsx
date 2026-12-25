@@ -115,6 +115,7 @@ export function CarStage({ target, scene, problems, label, fallback = null, qual
     if (!ready || !car) return;
     for (const id of OPENING_IDS) car.setOpen(id, scene.open[id]);
     for (const id of LIGHT_IDS) car.setLight(id, scene.lights[id]);
+    car.setSteer(scene.steerRadians);
   }, [ready, scene]);
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
