@@ -17,7 +17,6 @@ const THERMAL_ZONE_PATH = "/sys/class/thermal/thermal_zone0/temp";
 export interface ServicePortsMap {
   jukebox: number;
   bluetooth: number;
-  cd: number;
   settings: number;
   trip: number;
   vehicle: number;
@@ -26,7 +25,6 @@ export interface ServicePortsMap {
 const SERVICE_IDS: ReadonlyArray<keyof ServicePortsMap> = [
   "jukebox",
   "bluetooth",
-  "cd",
   "settings",
   "trip",
   "vehicle",

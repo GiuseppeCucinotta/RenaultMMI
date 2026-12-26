@@ -3,14 +3,13 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "Local HTTP/SSE backends (jukebox, bluetooth, cd, settings) spawned by the Electron app",
+  "description": "Local HTTP/SSE backends (jukebox, bluetooth, settings, trip, vehicle) spawned by the Electron app",
   "scripts": {
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
     "typecheck": "tsc",
     "test": "node --import tsx --test test/*.test.ts",
-    "bluetooth:debug": "tsx bluetooth-service/index.ts",
-    "cd:debug": "tsx cd-service/index.ts"
+    "bluetooth:debug": "tsx bluetooth-service/index.ts"
   },
   "dependencies": {
     "dbus-next": "^0.10.2",

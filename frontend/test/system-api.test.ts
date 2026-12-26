@@ -186,7 +186,6 @@ test("EntertainmentVolumeController supports initialVolume and configureStartup"
   const controller = new EntertainmentVolumeController({
     jukeboxPort: 1,
     bluetoothPort: 1,
-    cdPort: 1,
     defaultSourceId: "bluetooth",
     initialVolume: 16,
     setSourceSuspended: async (sourceId, suspended) => {

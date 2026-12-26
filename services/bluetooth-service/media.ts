@@ -39,6 +39,7 @@ export class MediaController extends EventEmitter {
   private positionMs = 0;
   private positionAt = 0;
   private activeDevicePath: string | null = null;
+  private activeDeviceAddress: string | null = null;
   private activePlayer: BluezPlayer | null = null;
   private lastVolumePercent: number | null = null;
   private tickTimer: NodeJS.Timeout | null = null;
@@ -87,7 +88,12 @@ export class MediaController extends EventEmitter {
    * manager whenever the primary device changes or BlueZ reports new player
    * properties.
    */
-  setActivePhone(devicePath: string | null, player: BluezPlayer | null, track: BluetoothMedia["track"]): void {
+  setActivePhone(
+    devicePath: string | null,
+    player: BluezPlayer | null,
+    track: BluetoothMedia["track"],
+    deviceAddress: string | null = null,
+  ): void {
     const now = Date.now();
 
     if (!devicePath) {
@@ -107,6 +113,7 @@ export class MediaController extends EventEmitter {
     }
 
     this.activeDevicePath = devicePath;
+    this.activeDeviceAddress = devicePath ? deviceAddress : null;
     this.activePlayer = player;
     const changed =
       this.state.deviceId !== devicePath ||
@@ -224,9 +231,10 @@ export class MediaController extends EventEmitter {
   async setVolume(percent: number): Promise<void> {
     const clamped = Math.max(0, Math.min(100, Math.round(percent)));
     this.lastVolumePercent = clamped;
-    const applied = await setBluetoothVolume(clamped);
+    if (!this.activeDevicePath) return;
+    const applied = await setBluetoothVolume(clamped, this.activeDeviceAddress);
     if (!applied) {
-      logger.warn(`volume ${clamped}% requested but no bluez sink found (phone audio not playing?)`);
+      logger.warn(`volume ${clamped}% requested but no bluez audio node found for active phone`);
     } else {
       logger.log(`volume -> ${clamped}%`);
     }

@@ -4,6 +4,7 @@ import {
   capabilitiesOf,
   classifyDeviceKind,
   isPhoneCandidate,
+  isPhoneDevice,
   majorClass,
   toAdapterSnapshot,
   UUID_A2DP_SINK,
@@ -37,6 +38,16 @@ test("class of device majors map to the right kind", () => {
 test("paired devices are always listed, whatever they are", () => {
   const laptop = device({ path: "/org/bluez/hci0/dev_AA", paired: true, classOfDevice: 0x10010c });
   assert.equal(isPhoneCandidate(laptop), true);
+  assert.equal(isPhoneDevice(laptop), false, "paired laptop is still not a phone device");
+
+  const headset = device({
+    path: "/org/bluez/hci0/dev_BB",
+    paired: true,
+    classOfDevice: 0x240404,
+    uuids: [UUID_A2DP_SINK, UUID_HANDSFREE],
+  });
+  assert.equal(isPhoneCandidate(headset), true);
+  assert.equal(isPhoneDevice(headset), false, "paired headset is never treated as a phone device");
 });
 
 test("rejects Amazon Echo / Alexa, BT speakers, headsets, laptops, and peripherals", () => {

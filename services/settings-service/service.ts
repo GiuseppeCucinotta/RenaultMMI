@@ -10,7 +10,9 @@
  * and `/api/values/...`, never under `/api/settings`.
  */
 
+import { audioDspFromValues } from "../shared/audio-dsp.js";
 import { errorMessage, type Logger } from "../shared/logger.js";
+import { PipeWireDspController } from "../shared/pipewire-dsp.js";
 import {
   BaseMediaService,
   HttpError,
@@ -43,6 +45,8 @@ export interface SettingsServiceOptions {
   registry?: SettingsRegistry;
   /** Tests inject a store pointed at a temp path. */
   store?: SettingsStore;
+  /** Optional PipeWire DSP controller; pass `null` to disable in tests/headless runs. */
+  dsp?: PipeWireDspController | null;
   settings?: Partial<ServiceSettings>;
   installProcessHandlers?: boolean;
 }
@@ -54,6 +58,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export class SettingsService extends BaseMediaService<SettingsState> {
   private readonly registry: SettingsRegistry;
   private readonly store: SettingsStore;
+  private readonly dsp: PipeWireDspController | null;
   /**
    * The schema array, cached so `/api/state` (and therefore every SSE frame)
    * does not have to deep-clone a constant. Values are always copied.
@@ -93,6 +98,13 @@ export class SettingsService extends BaseMediaService<SettingsState> {
         registry: this.registry,
       });
     this.schema = [...this.registry.categories];
+    if (options.dsp !== undefined) {
+      this.dsp = options.dsp;
+    } else if (options.installProcessHandlers !== false && process.env.PIPEWIRE_DSP !== "0") {
+      this.dsp = new PipeWireDspController({ logger: this.logger });
+    } else {
+      this.dsp = null;
+    }
   }
 
   /* ------------------------------- base hooks ----------------------------- */
@@ -105,11 +117,22 @@ export class SettingsService extends BaseMediaService<SettingsState> {
         0,
       )} settings loaded`,
     );
+    if (this.dsp) {
+      const initial = audioDspFromValues(this.values.audio);
+      void this.dsp.start(initial);
+    }
   }
 
   /** A pending write must not be lost on shutdown. */
   protected async onStop(): Promise<void> {
+    await this.dsp?.stop();
     await this.store.flush();
+  }
+
+  protected healthDetails(): Record<string, unknown> {
+    return {
+      dspActive: this.dsp?.isActive() ?? false,
+    };
   }
 
   protected getState(): SettingsState {
@@ -202,6 +225,9 @@ export class SettingsService extends BaseMediaService<SettingsState> {
       throw new HttpError(500, `could not save settings: ${errorMessage(error)}`);
     }
 
+    if (categoryId === "audio" && this.dsp) {
+      void this.dsp.apply(audioDspFromValues(next));
+    }
     this.broadcast();
     sendJson(ctx.res, 200, { categoryId, values: { ...next } });
   }
@@ -223,6 +249,9 @@ export class SettingsService extends BaseMediaService<SettingsState> {
       throw new HttpError(500, `could not save settings: ${errorMessage(error)}`);
     }
 
+    if (categoryId === "audio" && this.dsp) {
+      void this.dsp.apply(audioDspFromValues(defaults));
+    }
     this.broadcast();
     sendJson(ctx.res, 200, { categoryId, values: { ...defaults } });
   }

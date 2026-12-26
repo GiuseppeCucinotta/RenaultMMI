@@ -248,8 +248,9 @@ export interface BaseMediaServiceOptions {
 }
 
 /** Listen retry budget when the port is momentarily taken by a dev instance. */
-const LISTEN_RETRY_MS = 3000;
-const LISTEN_MAX_RETRIES = 10;
+const LISTEN_RETRY_BASE_MS = 300;
+const LISTEN_RETRY_MAX_MS = 2000;
+const LISTEN_MAX_RETRIES = 15;
 /** Grace period between SIGTERM and a forced exit. */
 const SHUTDOWN_GRACE_MS = 5000;
 
@@ -283,6 +284,8 @@ export abstract class BaseMediaService<TState> {
   private server: http.Server | null = null;
   private routes: RouteTable | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
+  private listenRetryTimer: NodeJS.Timeout | null = null;
+  private listenCancel: (() => void) | null = null;
   private transitions: Promise<unknown> = Promise.resolve();
   private phase: ServicePhase = "stopped";
   private closing = false;
@@ -352,6 +355,7 @@ export abstract class BaseMediaService<TState> {
     this.closing = true;
     this.phase = "stopping";
     this.clearIdleTimer();
+    this.cancelListenRetry();
     this.sse.closeAll();
 
     try {
@@ -676,27 +680,59 @@ export abstract class BaseMediaService<TState> {
     return result;
   }
 
+  private cancelListenRetry(): void {
+    if (this.listenRetryTimer) {
+      clearTimeout(this.listenRetryTimer);
+      this.listenRetryTimer = null;
+    }
+    const cancel = this.listenCancel;
+    this.listenCancel = null;
+    cancel?.();
+  }
+
   private listen(port: number, attempt = 0): Promise<void> {
     const server = this.server;
     if (!server) return Promise.reject(new Error("server not created"));
+    if (this.closing) return Promise.reject(new Error("service stopping"));
 
     return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (fn: () => void): void => {
+        if (settled) return;
+        settled = true;
+        this.listenCancel = null;
+        fn();
+      };
+
       const onError = (error: NodeJS.ErrnoException): void => {
         server.off("listening", onListening);
-        if (error.code === "EADDRINUSE" && attempt < LISTEN_MAX_RETRIES) {
-          this.logger.warn(
-            `port ${port} in use (another ${this.options.name}-service running?) — retry ${attempt + 1}/${LISTEN_MAX_RETRIES}`,
-          );
-          setTimeout(() => {
-            this.listen(port, attempt + 1).then(resolve, reject);
-          }, LISTEN_RETRY_MS).unref();
+        if (this.closing) {
+          finish(() => reject(new Error("service stopping")));
           return;
         }
-        reject(error);
+        if (error.code === "EADDRINUSE" && attempt < LISTEN_MAX_RETRIES) {
+          const delayMs = Math.min(LISTEN_RETRY_MAX_MS, LISTEN_RETRY_BASE_MS * (attempt + 1));
+          this.logger.warn(
+            `port ${port} in use (another ${this.options.name}-service running?) — retry ${attempt + 1}/${LISTEN_MAX_RETRIES} in ${delayMs}ms`,
+          );
+          // Deliberately NOT unref()ed: while the server has not bound yet,
+          // this timer is the only active handle keeping Node alive until retry.
+          this.listenCancel = () => finish(() => reject(new Error("service stopping")));
+          this.listenRetryTimer = setTimeout(() => {
+            this.listenRetryTimer = null;
+            this.listenCancel = null;
+            this.listen(port, attempt + 1).then(
+              () => finish(resolve),
+              (retryError) => finish(() => reject(retryError)),
+            );
+          }, delayMs);
+          return;
+        }
+        finish(() => reject(error));
       };
       const onListening = (): void => {
         server.off("error", onError);
-        resolve();
+        finish(resolve);
       };
       server.once("error", onError);
       server.once("listening", onListening);

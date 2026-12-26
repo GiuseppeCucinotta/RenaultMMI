@@ -9,12 +9,11 @@ import { getHardwareInfo, type HardwareInfo, type ServiceHealthSummary } from "@
 
 const BYTES_PER_GIB = 1024 ** 3;
 
-const SERVICE_ORDER = ["jukebox", "bluetooth", "cd", "settings", "trip", "vehicle"] as const;
+const SERVICE_ORDER = ["jukebox", "bluetooth", "settings", "trip", "vehicle"] as const;
 
 const SERVICE_LABELS: Record<string, string> = {
   jukebox: "Jukebox",
   bluetooth: "Bluetooth",
-  cd: "CD",
   settings: "Settings",
   trip: "Trip",
   vehicle: "Vehicle",

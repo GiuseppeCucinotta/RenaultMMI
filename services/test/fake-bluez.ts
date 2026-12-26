@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { IDLE_PAIRING } from "../bluetooth-service/types.js";
 import type { BluezPlayer } from "../bluetooth-service/bluez.js";
-import type { BluezDeviceSnapshot } from "../bluetooth-service/devices.js";
+import { isPhoneDevice, type BluezDeviceSnapshot } from "../bluetooth-service/devices.js";
 
 import type { BluetoothAdapter, BluetoothPairing } from "../bluetooth-service/types.js";
 
@@ -134,9 +134,13 @@ export class FakeBluez extends EventEmitter {
   getActiveDevice(): BluezDeviceSnapshot | null {
     for (const item of this.players.values()) {
       const owner = this.getDevice(item.devicePath);
-      if (owner?.connected) return owner;
+      if (owner?.connected && isPhoneDevice(owner)) return owner;
     }
-    return this.devices.find((candidate) => candidate.connected && candidate.paired) ?? null;
+    return (
+      this.devices.find(
+        (candidate) => candidate.connected && candidate.paired && isPhoneDevice(candidate),
+      ) ?? null
+    );
   }
 
   getActivePlayer(): BluezPlayer | null {

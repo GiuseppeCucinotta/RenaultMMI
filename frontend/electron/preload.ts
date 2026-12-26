@@ -74,11 +74,6 @@ contextBridge.exposeInMainWorld("bluetooth", {
     ipcRenderer.invoke("bluetooth:get-endpoint") as Promise<{ baseUrl: string }>,
 });
 
-contextBridge.exposeInMainWorld("cd", {
-  getEndpoint: async (): Promise<{ baseUrl: string }> =>
-    ipcRenderer.invoke("cd:get-endpoint") as Promise<{ baseUrl: string }>,
-});
-
 contextBridge.exposeInMainWorld("settings", {
   getEndpoint: async (): Promise<{ baseUrl: string }> =>
     ipcRenderer.invoke("settings:get-endpoint") as Promise<{ baseUrl: string }>,

@@ -23,7 +23,6 @@
     "shared",
     "jukebox-service",
     "bluetooth-service",
-    "cd-service",
     "settings-service",
     "trip-service",
     "vehicle-service",

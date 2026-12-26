@@ -40,10 +40,10 @@ class ProbeService extends BaseMediaService<ProbeState> {
   resumeReasons: ResumeReason[] = [];
   activityCalls = 0;
 
-  constructor(settings?: Partial<ServiceSettings>) {
+  constructor(settings?: Partial<ServiceSettings>, port = 0) {
     super({
       name: "probe",
-      port: 0, // ephemeral: tests never collide on a fixed port
+      port, // ephemeral by default: tests never collide on a fixed port
       logger: createSilentLogger(),
       settings: { autoSuspend: false, ...settings },
       installProcessHandlers: false,
@@ -290,4 +290,35 @@ test("stop() releases the port and reports the stopped phase", async () => {
   await service.stop();
   assert.equal(service.currentPhase, "stopped");
   await assert.rejects(fetch(`${base}/api/state`));
+});
+
+test("listen() retries EADDRINUSE until the port is freed", async () => {
+  const first = new ProbeService();
+  await first.start();
+  const sharedPort = first.port;
+
+  const second = new ProbeService(undefined, sharedPort);
+  const starting = second.start();
+
+  // Release the port shortly after the second service starts retrying.
+  await sleep(120);
+  await first.stop();
+  await starting;
+
+  assert.equal(second.port, sharedPort);
+  assert.equal((await apiGet<HealthBody>(`http://127.0.0.1:${sharedPort}/api/health`)).status, 200);
+  await second.stop();
+});
+
+test("stop() cancels an in-flight listen retry cleanly", async () => {
+  const holder = new ProbeService();
+  await holder.start();
+  const contender = new ProbeService(undefined, holder.port);
+
+  const starting = contender.start();
+  await sleep(100);
+  await contender.stop();
+  await assert.rejects(starting, /service stopping/);
+
+  await holder.stop();
 });

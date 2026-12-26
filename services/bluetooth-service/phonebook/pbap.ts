@@ -166,7 +166,6 @@ export class PbapClient implements PhonebookPort {
         () => reject(new Error(`PBAP ${folder} pull timed out after ${this.timeoutMs / 1000} s`)),
         this.timeoutMs,
       );
-      timer.unref();
     });
     try {
       return await Promise.race([work, timeout]);
@@ -282,7 +281,7 @@ export class PbapClient implements PhonebookPort {
         }
       }
       if (last !== "complete" && last !== "error") {
-        await new Promise((resolve) => setTimeout(resolve, this.pollMs).unref());
+        await new Promise((resolve) => setTimeout(resolve, this.pollMs));
       }
     }
   }

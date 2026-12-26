@@ -255,6 +255,22 @@ export function formatSignedDb(value: number, withUnit = true): string {
   return withUnit ? `${num} dB` : num;
 }
 
+export interface BalanceGains {
+  left: number;
+  right: number;
+}
+
+/** Stereo balance (`-10..+10`) mapped to linear L/R gains (`0.05..1.0`). */
+export function computeBalanceGains(balance: number): BalanceGains {
+  const clamped = Math.min(STAGE_MAX, Math.max(STAGE_MIN, Math.round(balance)));
+  if (clamped === 0) return { left: 1, right: 1 };
+  const ratio = clamped / STAGE_MAX;
+  return {
+    left: Math.round((ratio > 0 ? Math.max(0.05, 1 - ratio) : 1) * 100) / 100,
+    right: Math.round((ratio < 0 ? Math.max(0.05, 1 + ratio) : 1) * 100) / 100,
+  };
+}
+
 /**
  * Builds an `mpv` `af` lavfi filter string implementing the combined EQ + Tone + Loudness
  * curve and stereo Balance pan. Returns `""` when completely flat and centered so `mpv`
@@ -272,12 +288,146 @@ export function buildMpvAudioFilter(dsp: AudioDspState): string {
 
   const clampedBalance = Math.min(STAGE_MAX, Math.max(STAGE_MIN, Math.round(dsp.balance)));
   if (clampedBalance !== 0) {
-    const ratio = clampedBalance / STAGE_MAX;
-    const leftGain = ratio > 0 ? Math.max(0.05, 1 - ratio) : 1;
-    const rightGain = ratio < 0 ? Math.max(0.05, 1 + ratio) : 1;
-    filters.push(`pan=stereo|c0=${leftGain.toFixed(2)}*c0|c1=${rightGain.toFixed(2)}*c1`);
+    const { left, right } = computeBalanceGains(clampedBalance);
+    filters.push(`pan=stereo|c0=${left.toFixed(2)}*c0|c1=${right.toFixed(2)}*c1`);
   }
 
   if (filters.length === 0) return "";
   return `lavfi=[${filters.join(",")}]`;
+}
+
+/** Node name of the virtual PipeWire sink hosting the system-wide Audio DSP chain. */
+export const PIPEWIRE_DSP_NODE_NAME = "renault_mmi_dsp";
+export const PIPEWIRE_DSP_DESCRIPTION = "RenaultMMI Audio DSP";
+const PIPEWIRE_EQ_Q = 1.4;
+
+/**
+ * Builds the `pw-cli set-param <id> Props '{ params = [ ... ] }'` flat key/value
+ * list for live updates to the PipeWire `filter-chain` DSP node.
+ */
+export function buildPipewireDspParams(dsp: AudioDspState): Array<string | number> {
+  const gains = computeEffectiveBandGains(dsp);
+  const { left, right } = computeBalanceGains(dsp.balance);
+  const params: Array<string | number> = [];
+
+  for (let i = 0; i < EQ_BANDS.length; i += 1) {
+    const gain = gains[i];
+    params.push(`eq_l_${i}:Gain`, gain);
+    params.push(`eq_r_${i}:Gain`, gain);
+  }
+  params.push("bal_l:Gain 1", left);
+  params.push("bal_r:Gain 1", right);
+  return params;
+}
+
+/**
+ * Formats a {@link buildPipewireDspParams} list into the SPA JSON argument
+ * accepted by `pw-cli set-param <nodeId> Props <arg>`.
+ */
+export function formatPipewirePropsArg(dsp: AudioDspState): string {
+  const items = buildPipewireDspParams(dsp).map((entry) =>
+    typeof entry === "string" ? JSON.stringify(entry) : Number(entry).toFixed(2),
+  );
+  return `{ params = [ ${items.join(" ")} ] }`;
+}
+
+function buildChannelNodes(channel: "l" | "r", gains: EqBandTuple, balanceGain: number): string {
+  const eqNodes = EQ_BANDS.map(
+    (band, i) => `            {
+              type  = builtin
+              name  = eq_${channel}_${i}
+              label = bq_peaking
+              control = { "Freq" = ${band.freqHz}.0 "Q" = ${PIPEWIRE_EQ_Q} "Gain" = ${gains[i].toFixed(1)} }
+            }`,
+  );
+  const balNode = `            {
+              type  = builtin
+              name  = bal_${channel}
+              label = mixer
+              control = { "Gain 1" = ${balanceGain.toFixed(2)} }
+            }`;
+  return [...eqNodes, balNode].join("\n");
+}
+
+function buildChannelLinks(channel: "l" | "r"): string {
+  const links: string[] = [];
+  for (let i = 0; i < EQ_BANDS.length - 1; i += 1) {
+    links.push(`            { output = "eq_${channel}_${i}:Out" input = "eq_${channel}_${i + 1}:In" }`);
+  }
+  links.push(
+    `            { output = "eq_${channel}_${EQ_BANDS.length - 1}:Out" input = "bal_${channel}:In 1" }`,
+  );
+  return links.join("\n");
+}
+
+export interface PipewireDspConfigOptions {
+  /**
+   * PipeWire `node.name` of the real hardware sink (e.g. speakers / DAC / BT
+   * headphones) that the DSP output feeds into. Setting this prevents
+   * WirePlumber from routing `renault_mmi_dsp_out` back into the default sink
+   * (`renault_mmi_dsp` itself), which would cause silence or a feedback loop.
+   */
+  targetSink?: string | null;
+}
+
+/**
+ * Generates a standalone PipeWire `filter-chain` configuration runnable with
+ * `pipewire -c <file>`. Routes audio through 7 stereo peaking EQ bands plus a
+ * stereo balance mixer with zero external LADSPA plugin dependencies.
+ */
+export function buildPipewireDspConfig(
+  dsp: AudioDspState = DEFAULT_AUDIO_DSP,
+  options: PipewireDspConfigOptions = {},
+): string {
+  const gains = computeEffectiveBandGains(dsp);
+  const { left, right } = computeBalanceGains(dsp.balance);
+  const targetLine = options.targetSink
+    ? `\n        target.object = ${JSON.stringify(options.targetSink)}`
+    : "";
+
+  return `context.properties = {
+  log.level = 0
+}
+
+context.spa-libs = {
+  audio.convert.* = audioconvert/libspa-audioconvert
+  support.*       = support/libspa-support
+}
+
+context.modules = [
+  { name = libpipewire-module-protocol-native }
+  { name = libpipewire-module-client-node }
+  { name = libpipewire-module-adapter }
+  {
+    name = libpipewire-module-filter-chain
+    args = {
+      node.description = "${PIPEWIRE_DSP_DESCRIPTION}"
+      media.name       = "${PIPEWIRE_DSP_DESCRIPTION}"
+      filter.graph = {
+        nodes = [
+${buildChannelNodes("l", gains, left)}
+${buildChannelNodes("r", gains, right)}
+        ]
+        links = [
+${buildChannelLinks("l")}
+${buildChannelLinks("r")}
+        ]
+        inputs  = [ "eq_l_0:In" "eq_r_0:In" ]
+        outputs = [ "bal_l:Out" "bal_r:Out" ]
+      }
+      capture.props = {
+        node.name   = "${PIPEWIRE_DSP_NODE_NAME}"
+        media.class = Audio/Sink
+        audio.position = [ FL FR ]
+      }
+      playback.props = {
+        node.name    = "${PIPEWIRE_DSP_NODE_NAME}_out"
+        node.passive = true
+        node.dont-reconnect = true
+        audio.position = [ FL FR ]${targetLine}
+      }
+    }
+  }
+]
+`;
 }

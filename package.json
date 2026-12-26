@@ -12,7 +12,7 @@
     "frontend"
   ],
   "scripts": {
-    "dev": "pnpm --filter @renault-mmi/services build && concurrently -k -n services,app -c blue,green \"pnpm --filter @renault-mmi/services watch\" \"pnpm --filter modus-infotainment dev\"",
+    "dev": "node scripts/dev.mjs",
     "build": "pnpm --filter @renault-mmi/services build && pnpm --filter modus-infotainment build",
     "test": "pnpm --filter @renault-mmi/services test && pnpm --filter modus-infotainment test",
     "lint": "pnpm --filter modus-infotainment lint",

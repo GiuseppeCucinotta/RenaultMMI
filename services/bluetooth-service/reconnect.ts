@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { createLogger, errorMessage, type Logger } from "../shared/logger.js";
-import { classifyDeviceKind, type BluezDeviceSnapshot } from "./devices.js";
+import { isPhoneDevice, type BluezDeviceSnapshot } from "./devices.js";
 import type { BluezDevicePort, EventPort } from "./ports.js";
 
 export interface ReconnectState {
@@ -85,7 +85,7 @@ export class AutoReconnect extends EventEmitter {
         if (this.running) this.finish();
       });
     }
-    if (this.bluez.getDevices().some((device) => device.connected)) {
+    if (this.bluez.getDevices().some((device) => device.connected && isPhoneDevice(device))) {
       this.set({ status: "done", target: null });
       return;
     }
@@ -94,7 +94,7 @@ export class AutoReconnect extends EventEmitter {
       return {} as Record<string, number>;
     });
     if (generation !== this.generation) return;
-    if (this.bluez.getDevices().some((device) => device.connected)) {
+    if (this.bluez.getDevices().some((device) => device.connected && isPhoneDevice(device))) {
       this.set({ status: "done", target: null });
       return;
     }
@@ -102,10 +102,7 @@ export class AutoReconnect extends EventEmitter {
     this.candidates = this.bluez
       .getDevices()
       // Paired, trusted *phones* only (design §6.6): never page a headset or a laptop.
-      .filter(
-        (device) =>
-          device.paired && device.trusted && !device.blocked && classifyDeviceKind(device.classOfDevice) === "phone",
-      )
+      .filter((device) => device.paired && device.trusted && isPhoneDevice(device))
       .sort((a, b) => rank(b) - rank(a));
     if (this.candidates.length === 0) {
       this.set({ status: "done", target: null });

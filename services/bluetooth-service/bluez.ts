@@ -4,6 +4,7 @@ import type { ClientInterface, MessageBus } from "dbus-next";
 import { logger } from "./logger.js";
 import {
   isPhoneCandidate,
+  isPhoneDevice,
   toAdapterSnapshot,
   type BluezAdapterSnapshot,
   type BluezDeviceSnapshot,
@@ -637,17 +638,19 @@ export class BlueZClient extends EventEmitter {
   }
 
   /**
-   * The device that owns the audio path: a connected device with a media
-   * player wins, then any connected audio-profile device. Deliberately
-   * unchanged from the AVRCP-only era so media behaviour is stable.
+   * The phone that owns the audio path: a connected phone with a media player
+   * wins, then any connected audio-capable phone. Non-phone devices (headsets,
+   * speakers, mice, keyboards) are never selected as the active phone.
    */
   primaryDevicePath(): string | null {
     for (const player of this.players.values()) {
       const device = this.devices.get(player.devicePath);
-      if (device?.connected) return player.devicePath;
+      if (device?.connected && isPhoneDevice(device)) return player.devicePath;
     }
     for (const device of this.devices.values()) {
-      if (device.connected && playerlessAudioDevice(device)) return device.path;
+      if (device.connected && isPhoneDevice(device) && playerlessAudioDevice(device)) {
+        return device.path;
+      }
     }
     return null;
   }
@@ -860,12 +863,17 @@ export class BlueZClient extends EventEmitter {
   }
 }
 
-/** An A2DP/AVRCP device that has no MediaPlayer1 yet (phone idle, no track). */
+/** An A2DP-source/AVRCP/HFP-AG phone that has no MediaPlayer1 yet (phone idle, no track). */
 function playerlessAudioDevice(device: BluezDeviceSnapshot): boolean {
-  return device.uuids.some(
-    (uuid) =>
-      uuid.startsWith("0000110a") || uuid.startsWith("0000110b") || uuid.startsWith("0000110e"),
-  );
+  return device.uuids.some((raw) => {
+    const uuid = raw.toLowerCase();
+    return (
+      uuid.startsWith("0000110a") ||
+      uuid.startsWith("0000110c") ||
+      uuid.startsWith("0000110e") ||
+      uuid.startsWith("0000111f")
+    );
+  });
 }
 
 function errorMessage(error: unknown): string {

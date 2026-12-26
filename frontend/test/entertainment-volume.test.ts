@@ -77,7 +77,6 @@ async function withControllerOverJukebox(
     const controller = new EntertainmentVolumeController({
       jukeboxPort,
       bluetoothPort: noopServer.port,
-      cdPort: noopServer.port,
       defaultSourceId: "jukebox",
       setSourceSuspended: async (sourceId, suspended) => {
         if (failingSource === sourceId) {

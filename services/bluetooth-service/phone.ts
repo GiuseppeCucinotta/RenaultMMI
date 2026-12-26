@@ -20,7 +20,7 @@ import { PbapClient } from "./phonebook/pbap.js";
 import type { PhonebookPort } from "./phonebook/port.js";
 import { PhonebookStore } from "./phonebook/store.js";
 import type { AgentPort, BluezPort } from "./ports.js";
-import { capabilitiesOf, classifyDeviceKind, isPhoneCandidate } from "./devices.js";
+import { capabilitiesOf, classifyDeviceKind, isPhoneCandidate, isPhoneDevice } from "./devices.js";
 import {
   DEFAULT_CONNECTIVITY_PREFS,
   type ConnectivityPreferences,
@@ -508,18 +508,20 @@ export class PhoneManager extends EventEmitter {
 
   /**
    * "Last connected phone wins" (the multi-phone policy): the newcomer becomes
-   * primary and the other phones are disconnected, so media and calls always
-   * have one unambiguous owner.
+   * primary and any *other connected phones* are disconnected, so media and
+   * calls always have one unambiguous owner. Non-phone devices (headsets,
+   * speakers, mice, keyboards) are never touched.
    */
   private async onPrimaryConnected(): Promise<void> {
     const primary = this.bluez.getActiveDevice();
-    if (!primary) return;
+    if (!primary || !isPhoneDevice(primary)) return;
 
     this.connectionClock += 1;
     this.connectedSequence.set(primary.path, this.connectionClock);
 
     for (const device of this.bluez.getDevices()) {
       if (!device.connected || device.path === primary.path) continue;
+      if (!isPhoneDevice(device)) continue;
       this.connectedSequence.delete(device.path);
       this.logger.log(`disconnecting ${device.alias} (${primary.alias} is now the active phone)`);
       try {
@@ -561,12 +563,17 @@ export class PhoneManager extends EventEmitter {
    */
   private refreshMedia(): void {
     const device = this.bluez.getActiveDevice();
-    if (!device) {
+    if (!device || !isPhoneDevice(device)) {
       this.media.setActivePhone(null, null, null);
       return;
     }
     const player = this.bluez.getPlayersForDevice(device.path)[0] ?? null;
-    this.media.setActivePhone(device.path, player, trackFrom(player, (handle) => this.media.artworkStateFor(handle)));
+    this.media.setActivePhone(
+      device.path,
+      player,
+      trackFrom(player, (handle) => this.media.artworkStateFor(handle)),
+      device.address,
+    );
   }
 
   private publish(): void {

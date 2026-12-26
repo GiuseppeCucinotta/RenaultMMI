@@ -37,10 +37,6 @@ declare global {
     getEndpoint: () => Promise<{ baseUrl: string }>;
   }
 
-  interface CdApi {
-    getEndpoint: () => Promise<{ baseUrl: string }>;
-  }
-
   interface SettingsApi {
     getEndpoint: () => Promise<{ baseUrl: string }>;
   }
@@ -72,7 +68,6 @@ declare global {
     debugAPI: DebugAPI;
     jukebox?: JukeboxApi;
     bluetooth?: BluetoothApi;
-    cd?: CdApi;
     settings?: SettingsApi;
     trip?: TripApi;
     vehicle?: VehicleApi;

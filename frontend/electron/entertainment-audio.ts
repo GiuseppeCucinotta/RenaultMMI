@@ -148,7 +148,6 @@ export class EntertainmentVolumeController extends EventEmitter {
   constructor(options: {
     jukeboxPort: number
     bluetoothPort: number
-    cdPort: number
     defaultSourceId: string
     initialVolume?: number
     setSourceSuspended: (sourceId: string, suspended: boolean) => Promise<void>
@@ -168,7 +167,6 @@ export class EntertainmentVolumeController extends EventEmitter {
     this.sourceBackends = {
       jukebox: new ServiceVolumeBackend('jukebox', options.jukeboxPort),
       bluetooth: new ServiceVolumeBackend('bluetooth', options.bluetoothPort),
-      cd: new ServiceVolumeBackend('cd', options.cdPort),
     }
   }
 

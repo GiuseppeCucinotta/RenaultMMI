@@ -1,10 +1,8 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
-import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { createUdpProbe } from './udp-probe'
 import { watchDevArtifacts } from './dev-watch'
 import {
   createHttpPlaybackPort,
@@ -12,6 +10,7 @@ import {
   resolveStartupVolume,
   type EntertainmentVolumeState,
 } from './entertainment-audio'
+import { ServiceSupervisor, type ServiceSpec } from './service-supervisor'
 import { applyServiceLifecycle, registerSystemIpc, type ServicePortsMap } from './system-api'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -30,24 +29,22 @@ export const SERVICES_DIST = app.isPackaged
 
 process.env.VITE_PUBLIC = VITE_DEV_SERVER_URL ? path.join(process.env.APP_ROOT, 'public') : RENDERER_DIST
 
-let win: BrowserWindow | null
-let debugWin: BrowserWindow | null
-let jukeboxService: ChildProcess | null = null
-let bluetoothService: ChildProcess | null = null
-let cdService: ChildProcess | null = null
-let settingsService: ChildProcess | null = null
-let tripService: ChildProcess | null = null
-let vehicleService: ChildProcess | null = null
-const startingServices = new Set<string>()
-const restartingServices = new Set<string>()
+// Prevent two Electron instances from fighting over the same loopback ports.
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  app.quit()
+}
 
-const udpProbe = createUdpProbe()
+let win: BrowserWindow | null = null
+let debugWin: BrowserWindow | null = null
+let supervisor: ServiceSupervisor | null = null
+let stopDevWatch: (() => void) | null = null
+let rawTelemetryTimer: NodeJS.Timeout | null = null
+let lastRawFrameSeq = -1
 
 const JUKEBOX_PORT = process.env.JUKEBOX_PORT ?? '4100'
 const JUKEBOX_MUSIC_ROOT = process.env.JUKEBOX_MUSIC_ROOT
 const BLUETOOTH_PORT = process.env.BLUETOOTH_PORT ?? '4200'
-const CD_PORT = process.env.CD_PORT ?? '4300'
-const CD_DEVICE = process.env.CD_DEVICE
 const SETTINGS_PORT = process.env.SETTINGS_PORT ?? '4400'
 const SETTINGS_STORE_PATH = process.env.SETTINGS_STORE_PATH
 const TRIP_PORT = process.env.TRIP_PORT ?? '4500'
@@ -58,29 +55,23 @@ const REPO_ROOT = process.env.RENAULT_MMI_REPO_ROOT ?? path.resolve(process.env.
 const SERVICE_PORTS: ServicePortsMap = {
   jukebox: Number(JUKEBOX_PORT),
   bluetooth: Number(BLUETOOTH_PORT),
-  cd: Number(CD_PORT),
   settings: Number(SETTINGS_PORT),
   trip: Number(TRIP_PORT),
   vehicle: Number(VEHICLE_PORT),
 }
-/**
- * Development mode. Declared here, with the other constants, because
- * `startTripService` reads it — a `const` referenced from a function that runs
- * during `app.whenReady()` is still in its temporal dead zone if it is declared
- * further down the file, and the throw silently skips the spawn.
- */
+
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
 
-const PLAYBACK_PORTS: Record<string, string> = { jukebox: JUKEBOX_PORT, cd: CD_PORT }
+const PLAYBACK_PORTS: Record<string, string> = { jukebox: JUKEBOX_PORT }
 const PLAYBACK_TIMEOUT_MS = 2000
 
-async function playbackFetch(sourceId: string, path: string, init?: RequestInit): Promise<Response> {
+async function playbackFetch(sourceId: string, routePath: string, init?: RequestInit): Promise<Response> {
   const port = PLAYBACK_PORTS[sourceId]
   if (!port) throw new Error(`no playback service for ${sourceId}`)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), PLAYBACK_TIMEOUT_MS)
   try {
-    return await fetch(`http://127.0.0.1:${port}${path}`, { ...init, signal: controller.signal })
+    return await fetch(`http://127.0.0.1:${port}${routePath}`, { ...init, signal: controller.signal })
   } finally {
     clearTimeout(timer)
   }
@@ -107,18 +98,16 @@ const entertainment = new EntertainmentVolumeController({
   },
   jukeboxPort: Number(JUKEBOX_PORT),
   bluetoothPort: Number(BLUETOOTH_PORT),
-  cdPort: Number(CD_PORT),
   defaultSourceId: 'bluetooth',
   setSourceSuspended: async (sourceId, suspended) => {
-    const services: Record<string, { port: string; start: () => void }> = {
-      jukebox: { port: JUKEBOX_PORT, start: startJukeboxService },
-      bluetooth: { port: BLUETOOTH_PORT, start: startBluetoothService },
-      cd: { port: CD_PORT, start: startCdService },
+    const ports: Record<string, string> = {
+      jukebox: JUKEBOX_PORT,
+      bluetooth: BLUETOOTH_PORT,
     }
-    const service = services[sourceId]
-    if (!service) return
-    if (!suspended) service.start()
-    await setServiceSuspended(service.port, suspended)
+    const port = ports[sourceId]
+    if (!port) return
+    if (!suspended) supervisor?.start(sourceId)
+    await setServiceSuspended(port, suspended)
   },
 })
 
@@ -127,6 +116,8 @@ let userModifiedVolume = false
 let userModifiedSource = false
 let pendingSavedVolume: number | null = null
 let saveVolumeTimer: NodeJS.Timeout | null = null
+let quitting = false
+let shutdownComplete = false
 
 function entertainmentStorePath(): string {
   return path.join(app.getPath('userData'), 'entertainment.json')
@@ -215,7 +206,7 @@ async function hydrateFromSettingsService(): Promise<void> {
   let audioValues: Record<string, unknown> | null = null
   let systemValues: Record<string, unknown> | null = null
 
-  const maxAttempts = 15
+  const maxAttempts = 10
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (quitting) return
     const [audio, system] = await Promise.all([
@@ -227,7 +218,7 @@ async function hydrateFromSettingsService(): Promise<void> {
       systemValues = system
       break
     }
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    await new Promise((resolve) => setTimeout(resolve, 300))
   }
 
   if (quitting) return
@@ -358,10 +349,6 @@ ipcMain.handle('bluetooth:get-endpoint', () => ({
   baseUrl: `http://127.0.0.1:${BLUETOOTH_PORT}`,
 }))
 
-ipcMain.handle('cd:get-endpoint', () => ({
-  baseUrl: `http://127.0.0.1:${CD_PORT}`,
-}))
-
 ipcMain.handle('settings:get-endpoint', () => ({
   baseUrl: `http://127.0.0.1:${SETTINGS_PORT}`,
 }))
@@ -387,328 +374,171 @@ ipcMain.on('debug-vehicle', (_event, vehicle: unknown) => {
   win?.webContents.send('debug-vehicle', vehicle)
 })
 
-function startJukeboxService() {
-  if ((jukeboxService && !jukeboxService.killed) || startingServices.has('jukebox')) return
-  startingServices.add('jukebox')
-
-  const entry = path.join(SERVICES_DIST, 'jukebox', 'index.js')
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ELECTRON_RUN_AS_NODE: '1',
-    JUKEBOX_PORT,
-  }
-  if (JUKEBOX_MUSIC_ROOT) {
-    env.JUKEBOX_MUSIC_ROOT = JUKEBOX_MUSIC_ROOT
-  }
-
-  spawnService('jukebox', entry, env, (child) => {
-    startingServices.delete('jukebox')
-    jukeboxService = child
-  })
-}
-
-function terminateServiceChild(child: ChildProcess | null): void {
-  if (!child) return
-  try {
-    child.stdin?.end()
-  } catch {
-    // stdin already closed
-  }
-  if (!child.killed) {
-    child.kill('SIGTERM')
-  }
-}
-
-function stopJukeboxService() {
-  terminateServiceChild(jukeboxService)
-  jukeboxService = null
-}
-
-function startBluetoothService() {
-  if ((bluetoothService && !bluetoothService.killed) || startingServices.has('bluetooth')) return
-  startingServices.add('bluetooth')
-
-  const entry = path.join(SERVICES_DIST, 'bluetooth', 'index.js')
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ELECTRON_RUN_AS_NODE: '1',
-    BLUETOOTH_PORT,
-  }
-
-  spawnService('bluetooth', entry, env, (child) => {
-    startingServices.delete('bluetooth')
-    bluetoothService = child
-  })
-}
-
-function stopBluetoothService() {
-  terminateServiceChild(bluetoothService)
-  bluetoothService = null
-}
-
-function startCdService() {
-  if ((cdService && !cdService.killed) || startingServices.has('cd')) return
-  startingServices.add('cd')
-
-  const entry = path.join(SERVICES_DIST, 'cd', 'index.js')
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ELECTRON_RUN_AS_NODE: '1',
-    CD_PORT,
-  }
-  if (CD_DEVICE) {
-    env.CD_DEVICE = CD_DEVICE
-  }
-
-  spawnService('cd', entry, env, (child) => {
-    startingServices.delete('cd')
-    cdService = child
-  })
-}
-
-function stopCdService() {
-  terminateServiceChild(cdService)
-  cdService = null
-}
-
-function startSettingsService() {
-  if ((settingsService && !settingsService.killed) || startingServices.has('settings')) return
-  startingServices.add('settings')
-
-  const entry = path.join(SERVICES_DIST, 'settings', 'index.js')
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ELECTRON_RUN_AS_NODE: '1',
-    SETTINGS_PORT,
-  }
-  if (SETTINGS_STORE_PATH) {
-    env.SETTINGS_STORE_PATH = SETTINGS_STORE_PATH
-  }
-
-  spawnService('settings', entry, env, (child) => {
-    startingServices.delete('settings')
-    settingsService = child
-  })
-}
-
-function stopSettingsService() {
-  terminateServiceChild(settingsService)
-  settingsService = null
-}
-
-/**
- * The trip service owns the only persistent database in the app, and it reads
- * the shared preferences over HTTP like any other client. `SETTINGS_BASE_URL` is
- * what lets it do that without importing settings code, and `TRIP_DEV_SIMULATE`
- * is the only switch that makes it fabricate telemetry — it is never set in a
- * packaged build.
- */
-function startTripService() {
-  if ((tripService && !tripService.killed) || startingServices.has('trip')) return
-  startingServices.add('trip')
-
-  const entry = path.join(SERVICES_DIST, 'trip', 'index.js')
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ELECTRON_RUN_AS_NODE: '1',
+function buildServiceSpecs(): ServiceSpec[] {
+  const settingsBaseUrl = `http://127.0.0.1:${SETTINGS_PORT}`
+  const vehicleBaseUrl = `http://127.0.0.1:${VEHICLE_PORT}`
+  const tripEnv: Record<string, string | undefined> = {
     TRIP_PORT,
-    SETTINGS_BASE_URL: `http://127.0.0.1:${SETTINGS_PORT}`,
-    VEHICLE_BASE_URL: `http://127.0.0.1:${VEHICLE_PORT}`,
+    SETTINGS_BASE_URL: settingsBaseUrl,
+    VEHICLE_BASE_URL: vehicleBaseUrl,
+    TRIP_DB_PATH: TRIP_DB_PATH || path.join(app.getPath('userData'), 'trips.db'),
   }
-  // Derived from Electron's own userData rather than left to the service's
-  // `~/.config/renault-mmi` default: an appliance can be running from a
-  // read-only or relocated home, and a service that cannot open its database
-  // does not start at all. An explicit `TRIP_DB_PATH` still wins.
-  env.TRIP_DB_PATH = TRIP_DB_PATH || path.join(app.getPath('userData'), 'trips.db')
-  // Dev convenience: without a vehicle there is no odometer signal yet, so the
-  // simulator is the only way to see either app with real data. It also keeps
-  // the service busy, which is correct — a drive that is happening must be
-  // recorded whether or not anyone is looking at the screen.
   if (isDev && process.env.TRIP_DEV_SIMULATE === undefined) {
-    env.TRIP_DEV_SIMULATE = '1'
+    tripEnv.TRIP_DEV_SIMULATE = '1'
   }
 
-  spawnService('trip', entry, env, (child) => {
-    startingServices.delete('trip')
-    tripService = child
-  })
+  return [
+    // Stage 0: foundational services that other services depend on.
+    {
+      name: 'settings',
+      entry: path.join(SERVICES_DIST, 'settings', 'index.js'),
+      port: Number(SETTINGS_PORT),
+      stage: 0,
+      waitForReady: true,
+      env: {
+        SETTINGS_PORT,
+        ...(SETTINGS_STORE_PATH ? { SETTINGS_STORE_PATH } : {}),
+      },
+    },
+    {
+      name: 'vehicle',
+      entry: path.join(SERVICES_DIST, 'vehicle', 'index.js'),
+      port: Number(VEHICLE_PORT),
+      stage: 0,
+      waitForReady: true,
+      env: {
+        VEHICLE_PORT,
+        VEHICLE_UDP_PORT,
+      },
+    },
+    // Stage 1: consumer services booted once settings and vehicle are listening.
+    {
+      name: 'jukebox',
+      entry: path.join(SERVICES_DIST, 'jukebox', 'index.js'),
+      port: Number(JUKEBOX_PORT),
+      stage: 1,
+      env: {
+        JUKEBOX_PORT,
+        SETTINGS_BASE_URL: settingsBaseUrl,
+        ...(JUKEBOX_MUSIC_ROOT ? { JUKEBOX_MUSIC_ROOT } : {}),
+      },
+    },
+    {
+      name: 'bluetooth',
+      entry: path.join(SERVICES_DIST, 'bluetooth', 'index.js'),
+      port: Number(BLUETOOTH_PORT),
+      stage: 1,
+      env: {
+        BLUETOOTH_PORT,
+        SETTINGS_BASE_URL: settingsBaseUrl,
+      },
+    },
+    {
+      name: 'trip',
+      entry: path.join(SERVICES_DIST, 'trip', 'index.js'),
+      port: Number(TRIP_PORT),
+      stage: 1,
+      env: tripEnv,
+    },
+  ]
 }
 
-function stopTripService() {
-  terminateServiceChild(tripService)
-  tripService = null
-}
-
-function startVehicleService() {
-  if ((vehicleService && !vehicleService.killed) || startingServices.has('vehicle')) return
-  startingServices.add('vehicle')
-
-  const entry = path.join(SERVICES_DIST, 'vehicle', 'index.js')
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ELECTRON_RUN_AS_NODE: '1',
-    VEHICLE_PORT,
-    VEHICLE_UDP_PORT,
-  }
-
-  spawnService('vehicle', entry, env, (child) => {
-    startingServices.delete('vehicle')
-    vehicleService = child
+function createServiceSupervisor(): ServiceSupervisor {
+  return new ServiceSupervisor(buildServiceSpecs(), {
+    forwardStdout: isDev,
+    forwardStderr: true,
   })
-}
-
-function stopVehicleService() {
-  terminateServiceChild(vehicleService)
-  vehicleService = null
-}
-
-/** A dev rebuild must not race the old child for the port: wait for its exit. */
-/**
- * Spawns a service child, waiting out a dev build that is still in flight.
- *
- * On a dev start the main process reaches `app.whenReady()` while the services
- * watch is still writing bundles, so an entry can be missing (or briefly absent
- * while its output directory is emptied and rewritten). Spawning then exits at
- * once — and because services run with `stdio: 'ignore'` the error is invisible:
- * the symptom is only "one port never opens".
- *
- * So a child that dies early is retried until the entry exists. The retry is
- * bounded by a deadline and does not hide a genuine crash: a service that is
- * present and broken still gives up and says so.
- */
-const SERVICE_SPAWN_RETRY_MS = 500
-const SERVICE_SPAWN_WAIT_MS = 30_000
-
-function spawnService(
-  name: string,
-  entry: string,
-  env: NodeJS.ProcessEnv,
-  onChild: (child: ChildProcess | null) => void,
-  waitUntil = Date.now() + SERVICE_SPAWN_WAIT_MS,
-): void {
-  if (quitting) {
-    onChild(null)
-    return
-  }
-
-  if (!existsSync(entry)) {
-    if (Date.now() >= waitUntil) {
-      console.error(`[${name}] bundle ${entry} never appeared; giving up`)
-      onChild(null)
-      return
-    }
-    setTimeout(() => spawnService(name, entry, env, onChild, waitUntil), SERVICE_SPAWN_RETRY_MS).unref()
-    return
-  }
-
-  // Keep stdin piped with SERVICE_PARENT_WATCH=1 so the OS signals EOF if main
-  // crashes/exits abruptly, preventing orphaned child services from holding ports.
-  // stderr is captured so startup failures surface in the parent console.
-  const child = spawn(process.execPath, [entry], {
-    env: { ...env, SERVICE_PARENT_WATCH: '1' },
-    stdio: ['pipe', 'ignore', 'pipe'],
-  })
-  let startupErrors = ''
-  child.stderr?.on('data', (chunk: Buffer) => {
-    startupErrors = (startupErrors + chunk.toString()).slice(-2000)
-  })
-  onChild(child)
-
-  // A child that survives this long was not a missing-bundle failure.
-  let alive = false
-  const settle = setTimeout(() => {
-    alive = true
-  }, SERVICE_SPAWN_RETRY_MS)
-  settle.unref()
-
-  child.on('error', (error) => {
-    console.error(`[${name}] failed to spawn service:`, error.message)
-    onChild(null)
-  })
-
-  child.on('exit', () => {
-    if (alive) {
-      onChild(null)
-      return
-    }
-    clearTimeout(settle)
-    if (startupErrors.trim().length > 0) {
-      console.error(`[${name}] service failed at startup:\n${startupErrors.trim()}`)
-    }
-    if (Date.now() >= waitUntil) {
-      console.error(`[${name}] service exited immediately and will not be retried`)
-      onChild(null)
-      return
-    }
-    setTimeout(() => spawnService(name, entry, env, onChild, waitUntil), SERVICE_SPAWN_RETRY_MS).unref()
-  })
-}
-
-/** Set on `will-quit`, so a retry cannot resurrect a service during shutdown. */
-let quitting = false
-
-function restartService(name: string, child: ChildProcess | null, start: () => void) {
-  if (restartingServices.has(name)) return
-  console.log(`[dev] ${name} changed — restarting the service`)
-  restartingServices.add(name)
-  if (!child || child.killed) {
-    restartingServices.delete(name)
-    start()
-    return
-  }
-  const force = setTimeout(() => child.kill('SIGKILL'), 3000)
-  force.unref()
-  child.once('exit', () => {
-    clearTimeout(force)
-    restartingServices.delete(name)
-    start()
-  })
-  child.kill()
-}
-
-function relaunchApp() {
-  console.log('[dev] main process changed — relaunching the app')
-  app.relaunch()
-  app.quit()
 }
 
 /**
- * Dev-only: vite-plugin-electron rebuilds the bundles on every edit but only
- * reloads the renderer, so the Electron main process and the spawned services
- * would otherwise keep running the previous code until the app is restarted.
- * Restarting `main.js` reloads the whole app; each service bundle restarts just
- * that child process (the renderer reconnects to it through SSE).
+ * Dev-only: restart just the rebuilt service child when `services/scripts/build.mjs --watch`
+ * updates a bundle. `main.ts` reloads are handled cleanly by `vite.config.ts` (which
+ * stops Electron and awaits our orderly shutdown before spawning the replacement).
  */
-function watchDevBundles() {
+function watchDevBundles(): void {
   if (!VITE_DEV_SERVER_URL) return
 
-  const serviceTarget = (name: string, child: () => ChildProcess | null, start: () => void) => ({
+  const serviceTarget = (name: string) => ({
     name,
     path: path.join(SERVICES_DIST, name),
     match: (file: string) => file === 'index.js',
-    onChange: () => restartService(name, child(), start),
+    onChange: () => {
+      console.log(`[dev] ${name} changed — restarting the service`)
+      void supervisor?.restart(name)
+    },
   })
 
-  watchDevArtifacts(
+  stopDevWatch = watchDevArtifacts(
     [
-      {
-        name: 'main',
-        path: MAIN_DIST,
-        match: (file: string) => file === 'main.js',
-        onChange: relaunchApp,
-      },
-      serviceTarget('jukebox', () => jukeboxService, startJukeboxService),
-      serviceTarget('bluetooth', () => bluetoothService, startBluetoothService),
-      serviceTarget('cd', () => cdService, startCdService),
-      serviceTarget('settings', () => settingsService, startSettingsService),
-      serviceTarget('trip', () => tripService, startTripService),
-      serviceTarget('vehicle', () => vehicleService, startVehicleService),
+      serviceTarget('settings'),
+      serviceTarget('vehicle'),
+      serviceTarget('jukebox'),
+      serviceTarget('bluetooth'),
+      serviceTarget('trip'),
     ],
     {
       onError: (name, error) =>
         console.error(`[dev] cannot watch ${name}:`, error instanceof Error ? error.message : error),
     },
   )
+}
+
+/**
+ * Feeds the debug UDP panel from `vehicle-service` (`GET /api/raw`) instead of
+ * opening a competing UDP socket on `127.0.0.1:4000`.
+ */
+function startRawTelemetryRelay(): void {
+  if (rawTelemetryTimer) return
+  lastRawFrameSeq = -1
+  let inFlight = false
+
+  const poll = async (): Promise<void> => {
+    if (inFlight || !debugWin || debugWin.isDestroyed()) return
+    inFlight = true
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 500)
+    try {
+      const response = await fetch(`http://127.0.0.1:${VEHICLE_PORT}/api/raw`, {
+        signal: controller.signal,
+      })
+      if (!response.ok) return
+      const body = (await response.json()) as {
+        lastPacketHex?: string | null
+        size?: number
+        lastPacketAt?: number | null
+        frameSeq?: number
+      }
+      if (
+        typeof body.frameSeq === 'number' &&
+        body.frameSeq > 0 &&
+        body.frameSeq !== lastRawFrameSeq &&
+        typeof body.lastPacketHex === 'string' &&
+        body.lastPacketHex.length > 0
+      ) {
+        lastRawFrameSeq = body.frameSeq
+        debugWin?.webContents.send('udp-packet', {
+          hex: body.lastPacketHex,
+          size: typeof body.size === 'number' ? body.size : 0,
+          time: typeof body.lastPacketAt === 'number' ? body.lastPacketAt : Date.now(),
+        })
+      }
+    } catch {
+      // vehicle-service offline or still starting
+    } finally {
+      clearTimeout(timer)
+      inFlight = false
+    }
+  }
+
+  rawTelemetryTimer = setInterval(() => void poll(), 120)
+  rawTelemetryTimer.unref()
+}
+
+function stopRawTelemetryRelay(): void {
+  if (rawTelemetryTimer) {
+    clearInterval(rawTelemetryTimer)
+    rawTelemetryTimer = null
+  }
 }
 
 function createWindow() {
@@ -766,13 +596,11 @@ function createDebugWindow() {
     debugWin.loadFile(path.join(RENDERER_DIST, 'index.html'), { hash: '#/debug' })
   }
 
-  udpProbe.start((frame) => {
-    debugWin?.webContents.send('udp-packet', frame)
-  })
+  startRawTelemetryRelay()
 
   debugWin.on('closed', () => {
     debugWin = null
-    udpProbe.stop()
+    stopRawTelemetryRelay()
   })
 }
 
@@ -783,6 +611,28 @@ function toggleDebugWindow() {
     createDebugWindow()
   }
 }
+
+async function shutdownAndExit(code = 0): Promise<void> {
+  if (quitting) return
+  quitting = true
+  stopDevWatch?.()
+  stopDevWatch = null
+  stopRawTelemetryRelay()
+  flushEntertainmentVolume()
+  try {
+    await supervisor?.stopAll()
+  } finally {
+    shutdownComplete = true
+    app.exit(code)
+  }
+}
+
+app.on('second-instance', () => {
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore()
+    win.focus()
+  }
+})
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
@@ -797,28 +647,29 @@ app.on('activate', () => {
   }
 })
 
-app.whenReady().then(() => {
-  startJukeboxService()
-  startBluetoothService()
-  startCdService()
-  startSettingsService()
-  startVehicleService()
-  startTripService()
-  void hydrateFromSettingsService()
-  watchDevBundles()
-  createWindow()
+app.on('before-quit', (event) => {
+  if (shutdownComplete) return
+  event.preventDefault()
+  void shutdownAndExit(0)
 })
 
-app.on('will-quit', () => {
-  // Stops a spawn retry from resurrecting a service during shutdown.
-  quitting = true
-  flushEntertainmentVolume()
-  stopJukeboxService()
-  stopBluetoothService()
-  stopCdService()
-  stopSettingsService()
-  stopTripService()
-  stopVehicleService()
+process.once('SIGTERM', () => {
+  void shutdownAndExit(0)
 })
+
+process.once('SIGINT', () => {
+  void shutdownAndExit(0)
+})
+
+if (gotSingleInstanceLock) {
+  app.whenReady().then(async () => {
+    supervisor = createServiceSupervisor()
+    createWindow()
+    await supervisor.startAll()
+    if (quitting) return
+    watchDevBundles()
+    void hydrateFromSettingsService()
+  })
+}
 
 export { createDebugWindow, toggleDebugWindow }

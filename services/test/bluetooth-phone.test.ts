@@ -494,7 +494,7 @@ test("auto-reconnect starts on the first BlueZ availability, not on an empty lis
   bluez.devices = [device({ path: PHONE, alias: "Test Phone", paired: true, trusted: true })];
   bluez.available = true;
   bluez.emit("changed");
-  await settle();
+  await waitFor(() => bluez.connectAttempts.length === 1, "auto-reconnect attempt");
   assert.deepEqual(bluez.connectAttempts, [PHONE]);
   assert.equal(manager.getState().reconnect.status, "done");
 
@@ -678,4 +678,65 @@ test("autoSyncPhonebook=false skips auto PBAP pull on connect, while manual sync
   assert.equal(manager.getState().phonebook.status, "ready");
   assert.equal(manager.getContacts().contacts.length, 1);
   await manager.stop();
+});
+
+test("connecting a phone never disconnects non-phone devices (headsets, keyboards)", async () => {
+  const HEADSET = "/org/bluez/hci0/dev_33_33_33_33_33_33";
+  const KEYBOARD = "/org/bluez/hci0/dev_44_44_44_44_44_44";
+  const { manager, bluez, stop } = harness({
+    devices: [
+      device({
+        path: HEADSET,
+        alias: "Sony WH-1000XM5",
+        paired: true,
+        connected: true,
+        classOfDevice: 0x240404, // MAJOR_AUDIO_VIDEO wearable headset
+        uuids: ["0000110b-0000-1000-8000-00805f9b34fb", "0000110e-0000-1000-8000-00805f9b34fb"],
+      }),
+      device({
+        path: KEYBOARD,
+        alias: "Keychron",
+        paired: true,
+        connected: true,
+        classOfDevice: 0x000540, // MAJOR_PERIPHERAL
+        uuids: [],
+      }),
+      device({ path: PHONE, alias: "First Phone", paired: true, connected: true }),
+      device({ path: OTHER, alias: "Second Phone", paired: true }),
+    ],
+  });
+
+  await manager.start();
+  assert.equal(manager.getState().media.deviceId, PHONE, "the phone is primary, not the headset");
+
+  // Second phone connects: first phone is disconnected, headset and keyboard stay connected!
+  bluez.markConnected(OTHER, player(OTHER));
+  await waitFor(() => manager.getState().media.deviceId === OTHER);
+
+  assert.equal(bluez.getDevice(PHONE)?.connected, false, "the previous phone is disconnected");
+  assert.equal(bluez.getDevice(OTHER)?.connected, true, "the new phone is connected");
+  assert.equal(bluez.getDevice(HEADSET)?.connected, true, "connected headphones must never be disconnected");
+  assert.equal(bluez.getDevice(KEYBOARD)?.connected, true, "connected peripherals must never be disconnected");
+  await stop();
+});
+
+test("connected headphones alone are never treated as the active primary phone", async () => {
+  const HEADSET = "/org/bluez/hci0/dev_55_55_55_55_55_55";
+  const { manager, bluez, stop } = harness({
+    devices: [
+      device({
+        path: HEADSET,
+        alias: "AirPods",
+        paired: true,
+        connected: true,
+        classOfDevice: 0x240404,
+        uuids: ["0000110b-0000-1000-8000-00805f9b34fb", "0000110e-0000-1000-8000-00805f9b34fb"],
+      }),
+    ],
+  });
+
+  await manager.start();
+  assert.equal(manager.getState().media.deviceId, null, "headset is not treated as an active phone");
+  assert.equal(bluez.getDevice(HEADSET)?.connected, true, "headset stays connected");
+  await stop();
 });

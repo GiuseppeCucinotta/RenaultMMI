@@ -16,7 +16,17 @@ function runPactl(args: string[]): Promise<boolean> {
   });
 }
 
-async function findBluezSinkName(): Promise<string | null> {
+function normalizeMacToken(address: string): string {
+  return address.trim().toUpperCase().replace(/:/g, "_");
+}
+
+async function findBluezSinkName(deviceAddress: string | null): Promise<string | null> {
+  // Never touch an unrelated Bluetooth output sink (such as the developer's
+  // headphones on a desktop PC) when no phone address is known.
+  if (!deviceAddress) return null;
+  const macToken = normalizeMacToken(deviceAddress);
+  if (!macToken) return null;
+
   return new Promise((resolve) => {
     const child = spawn("pactl", ["list", "sinks", "short"]);
     let stdout = "";
@@ -30,7 +40,11 @@ async function findBluezSinkName(): Promise<string | null> {
         return;
       }
       for (const line of stdout.split("\n")) {
-        if (line.includes("bluez_output") || line.includes("bluez_sink")) {
+        const upper = line.toUpperCase();
+        if (
+          (line.includes("bluez_output") || line.includes("bluez_sink")) &&
+          upper.includes(macToken)
+        ) {
           const name = line.split("\t")[1] ?? null;
           if (name) {
             resolve(name);
@@ -43,9 +57,12 @@ async function findBluezSinkName(): Promise<string | null> {
   });
 }
 
-export async function setBluetoothVolume(percent: number): Promise<boolean> {
+export async function setBluetoothVolume(
+  percent: number,
+  deviceAddress: string | null = null,
+): Promise<boolean> {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
-  const sink = await findBluezSinkName();
+  const sink = await findBluezSinkName(deviceAddress);
   if (!sink) return false;
   return runPactl(["set-sink-volume", sink, `${clamped}%`]);
 }

@@ -150,23 +150,15 @@ export interface PhoneListFilterOptions {
 }
 
 /**
- * Whether a device belongs in the "connect your phone" list.
+ * Strict check: whether a BlueZ device is actually a phone (as opposed to
+ * headsets, speakers, keyboards, mice, computers, or printers).
  *
- * Paired devices are always listed — hiding something the user already paired
- * would make it impossible to reconnect or forget. Unpaired devices must be
- * phones (`MAJOR_PHONE`) or, when CoD is absent/unclassified, advertise a
- * genuine phone-role profile (`HFP-AG`, `PBAP`, `MAP`, or `A2DP Source`
- * without sink/handsfree client roles). Explicit non-phone major classes
- * (speakers/Alexa/headsets, computers, peripherals, imaging) are strictly
- * rejected unless `showAll` is enabled.
+ * Used by active-device selection, auto-reconnect, and the "one phone at a
+ * time" disconnect policy so non-phone peripherals on a dev machine (e.g.
+ * headphones or mice) are never hijacked or disconnected.
  */
-export function isPhoneCandidate(
-  device: BluezDeviceSnapshot,
-  options: PhoneListFilterOptions = { showAll: false },
-): boolean {
+export function isPhoneDevice(device: BluezDeviceSnapshot): boolean {
   if (device.blocked) return false;
-  if (device.paired) return true;
-  if (options.showAll) return device.name !== null || device.alias !== "";
 
   const major = majorClass(device.classOfDevice);
   if (major === MAJOR_PHONE) return true;
@@ -181,6 +173,23 @@ export function isPhoneCandidate(
     !uuids.has(UUID_A2DP_SINK) &&
     !uuids.has(UUID_HANDSFREE)
   );
+}
+
+/**
+ * Whether a device belongs in the "connect your phone" list.
+ *
+ * Paired devices are always listed — hiding something the user already paired
+ * would make it impossible to reconnect or forget. Unpaired devices must pass
+ * {@link isPhoneDevice} unless `showAll` is enabled.
+ */
+export function isPhoneCandidate(
+  device: BluezDeviceSnapshot,
+  options: PhoneListFilterOptions = { showAll: false },
+): boolean {
+  if (device.blocked) return false;
+  if (device.paired) return true;
+  if (options.showAll) return device.name !== null || device.alias !== "";
+  return isPhoneDevice(device);
 }
 
 /** BlueZ `Adapter1` properties, narrowed to what the service exposes. */

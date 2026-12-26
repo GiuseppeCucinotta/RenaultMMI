@@ -19,7 +19,6 @@ function setup(defaultSourceId = "jukebox") {
   const controller = new EntertainmentVolumeController({
     jukeboxPort: 1,
     bluetoothPort: 1,
-    cdPort: 1,
     defaultSourceId,
     setSourceSuspended: async () => undefined,
     playback,
@@ -100,7 +99,6 @@ test("without a playback port setInterrupted only tracks the flag", async () => 
   const controller = new EntertainmentVolumeController({
     jukeboxPort: 1,
     bluetoothPort: 1,
-    cdPort: 1,
     defaultSourceId: "jukebox",
     setSourceSuspended: async () => undefined,
   });
@@ -124,7 +122,6 @@ test("the HTTP playback port rejects a non-2xx pause, so the source is not resum
   const controller = new EntertainmentVolumeController({
     jukeboxPort: 1,
     bluetoothPort: 1,
-    cdPort: 1,
     defaultSourceId: "jukebox",
     setSourceSuspended: async () => undefined,
     playback: {
