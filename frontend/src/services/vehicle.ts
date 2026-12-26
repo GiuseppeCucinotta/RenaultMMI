@@ -3,7 +3,7 @@
  */
 
 import { checkServiceHealth } from "@/services/health";
-import type { VehicleServiceState } from "../../../services/shared/vehicle-types";
+import type { VehicleServiceState } from "@shared/vehicle-types";
 
 export type { VehicleServiceState };
 

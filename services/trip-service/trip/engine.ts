@@ -25,7 +25,7 @@
  *  - Only `ignition` off for longer than the dwell threshold closes a stage.
  */
 
-import { createLogger, errorMessage, type Logger } from "../../shared/logger.js";
+import { createLogger, errorMessage, type Logger } from "@shared/logger.js";
 import type { SettingsPort, TelemetrySource, LocationSource } from "../ports.js";
 import type { RefuelInput, StagePatch, TripWriter } from "../store/store.js";
 import type {

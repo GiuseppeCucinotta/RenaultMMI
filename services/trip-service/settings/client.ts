@@ -19,7 +19,7 @@
  *    for; the next poll tries again.
  */
 
-import { errorMessage, type Logger } from "../../shared/logger.js";
+import { errorMessage, type Logger } from "@shared/logger.js";
 import type { SettingsPort } from "../ports.js";
 import { StaticSettingsProvider } from "../ports.js";
 import type { ConsumptionUnit, TripPreferences } from "../types.js";

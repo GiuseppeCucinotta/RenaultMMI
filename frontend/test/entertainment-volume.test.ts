@@ -2,16 +2,16 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { EntertainmentVolumeController } from "../electron/entertainment-audio.js";
-import type { JukeboxPlaybackState } from "../../services/shared/jukebox-types.js";
-import { readJsonBody, sendJson } from "../../services/shared/service-http.js";
-import type { JukeboxService } from "../../services/jukebox-service/service.js";
-import type { FakeMpvFactory } from "../../services/test/fake-mpv.js";
+import type { JukeboxPlaybackState } from "@shared/jukebox-types.js";
+import { readJsonBody, sendJson } from "@shared/service-http.js";
+import type { JukeboxService } from "@services/jukebox-service/service.js";
+import type { FakeMpvFactory } from "@services/test/fake-mpv.js";
 import {
   ALBUM_ID,
   withJukeboxService,
   type JukeboxHealthBody,
-} from "../../services/test/jukebox-harness.js";
-import { apiGet, apiPost, waitFor } from "../../services/test/support.js";
+} from "@services/test/jukebox-harness.js";
+import { apiGet, apiPost, waitFor } from "@services/test/support.js";
 
 /**
  * Integration tests for the Electron-side source switch: the controller drives

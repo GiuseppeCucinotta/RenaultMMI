@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import type { SystemInfo } from "../../services/shared/system-info";
+import type { SystemInfo } from "@shared/system-info";
 
 declare global {
   interface ImportMetaEnv {

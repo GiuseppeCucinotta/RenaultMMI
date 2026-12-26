@@ -19,7 +19,7 @@ import {
   type VehiclePedals,
   type VehicleState,
   type WheelSpeeds,
-} from "../../../../services/shared/vehicle-types";
+} from "@shared/vehicle-types";
 
 /** The lamps the car reports on the bus. `brake` follows `pedals.brake`; `reverse` follows `reverseGear`. */
 export const VEHICLE_LIGHT_IDS = SHARED_VEHICLE_LIGHT_IDS satisfies readonly LightId[];

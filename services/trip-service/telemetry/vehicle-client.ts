@@ -11,14 +11,14 @@
 import http from "node:http";
 import https from "node:https";
 
-import { createLogger, errorMessage, type Logger } from "../../shared/logger.js";
+import { createLogger, errorMessage, type Logger } from "@shared/logger.js";
 import {
   DEFAULT_TANK_LITERS,
   FUEL_LEVEL_RAW_FULL,
   VALID_ABS_SPEED_BRAKE,
   VALID_ENGINE,
   type VehicleServiceState,
-} from "../../shared/vehicle-types.js";
+} from "@shared/vehicle-types.js";
 import type { SampleListener, TelemetrySource } from "../ports.js";
 import type { VehicleSample } from "../types.js";
 import { estimateTankLiters } from "./can-udp.js";

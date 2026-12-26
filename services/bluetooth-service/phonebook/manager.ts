@@ -4,8 +4,8 @@
  * can never land its result on phone B.
  */
 import { EventEmitter } from "node:events";
-import { HttpError } from "../../shared/service-http.js";
-import { errorMessage, type Logger } from "../../shared/logger.js";
+import { HttpError } from "@shared/service-http.js";
+import { errorMessage, type Logger } from "@shared/logger.js";
 import { numbersMatch } from "./numbers.js";
 import type { PhonebookPort } from "./port.js";
 import { emptyCache, type PhoneCache, type PhonebookStore } from "./store.js";

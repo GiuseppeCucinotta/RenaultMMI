@@ -7,7 +7,9 @@
     "skipLibCheck": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@shared/*": ["../services/shared/*"],
+      "@services/*": ["../services/*"]
     },
 
     /* Bundler mode */

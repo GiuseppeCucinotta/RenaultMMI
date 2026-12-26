@@ -24,7 +24,7 @@
 
 import dgram from "node:dgram";
 
-import { createLogger, errorMessage, type Logger } from "../../shared/logger.js";
+import { createLogger, errorMessage, type Logger } from "@shared/logger.js";
 import {
   ABS_SPEED_INVALID_RAW,
   CAN_FUEL_TICK_LITERS,
@@ -38,7 +38,7 @@ import {
   VALID_LIGHTS_DOORS,
   decodeVehiclePayloadV2,
   type VehiclePayloadV2,
-} from "../../shared/vehicle-types.js";
+} from "@shared/vehicle-types.js";
 import type { SampleListener, TelemetrySource } from "../ports.js";
 import type { VehicleSample } from "../types.js";
 

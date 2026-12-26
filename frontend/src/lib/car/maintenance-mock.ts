@@ -6,7 +6,7 @@
 import {
   addMonths, completeItem, describeList, isMaintenanceKind, MaintenanceInputError, newItem, patchItem, readOdometer, readPatch,
   type MaintenanceItem, type MaintenanceList,
-} from "../../../../services/trip-service/maintenance/model";
+} from "@services/trip-service/maintenance/model";
 import { shiftDate, type MaintenanceChange } from "./maintenance";
 
 export interface MaintenanceMockState {

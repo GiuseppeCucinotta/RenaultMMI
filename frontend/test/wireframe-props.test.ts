@@ -10,12 +10,12 @@ import {
 } from "@/lib/wireframe/props";
 import { PROPS } from "@/wireframe/props/models";
 
-import { audioCategory } from "../../services/settings-service/categories/audio";
-import { connectivityCategory } from "../../services/settings-service/categories/connectivity";
-import { displayCategory } from "../../services/settings-service/categories/display";
-import { systemCategory } from "../../services/settings-service/categories/system";
-import { tripCategory } from "../../services/settings-service/categories/trip";
-import { vehicleCategory } from "../../services/settings-service/categories/vehicle";
+import { audioCategory } from "@services/settings-service/categories/audio";
+import { connectivityCategory } from "@services/settings-service/categories/connectivity";
+import { displayCategory } from "@services/settings-service/categories/display";
+import { systemCategory } from "@services/settings-service/categories/system";
+import { tripCategory } from "@services/settings-service/categories/trip";
+import { vehicleCategory } from "@services/settings-service/categories/vehicle";
 
 describe("the small models: pure logic", () => {
   test("a model id is a prop or the car, nothing else", () => {

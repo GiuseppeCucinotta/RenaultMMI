@@ -4,7 +4,7 @@ export type {
   JukeboxLibrary,
   JukeboxPlaybackState,
   JukeboxSong,
-} from "../../../services/shared/jukebox-types";
+} from "@shared/jukebox-types";
 
 export interface JukeboxHealth {
   ok: boolean;

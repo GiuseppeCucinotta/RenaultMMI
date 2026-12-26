@@ -12,15 +12,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { TripService } from "../../services/trip-service/service.js";
-import { TripStore } from "../../services/trip-service/store/store.js";
+import { TripService } from "@services/trip-service/service.js";
+import { TripStore } from "@services/trip-service/store/store.js";
 import {
   ManualLocationSource,
   ManualTelemetrySource,
   StaticSettingsProvider,
-} from "../../services/trip-service/ports.js";
-import type { TripConfig } from "../../services/trip-service/config.js";
-import { DEFAULT_PREFERENCES } from "../../services/trip-service/types.js";
+} from "@services/trip-service/ports.js";
+import type { TripConfig } from "@services/trip-service/config.js";
+import { DEFAULT_PREFERENCES } from "@services/trip-service/types.js";
 import {
   deleteTrip,
   fetchFuelEvents,

@@ -3,7 +3,7 @@
  * tabs (the app and the debug panel) share it and a reload keeps it. Electron never gets here — the
  * service is always up there.
  */
-import { calendarDate } from "../../../services/trip-service/maintenance/model";
+import { calendarDate } from "@services/trip-service/maintenance/model";
 import type { MaintenanceChange, MaintenanceList } from "@/lib/car/maintenance";
 import {
   applyMaintenanceChange, mockList, parseMockState, seedMaintenance, setMockOdometer, type MaintenanceMockState,
