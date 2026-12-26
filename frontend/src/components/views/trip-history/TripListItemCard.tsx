@@ -1,115 +1,129 @@
+import { Route } from "lucide-react";
+
+import { StatusPill } from "@/components/ui/telemetry-primitives";
 import { useI18n } from "@/i18n";
 import {
+  formatConsumptionValue,
   formatDateTime,
   formatDistanceKm,
   formatDuration,
-  formatLiters,
   formatMoney,
 } from "@/lib/trip-view";
 import { cn } from "@/lib/utils";
-import type { TripListItem } from "@/types/trip";
+import type { ConsumptionUnit, TripListItem } from "@/types/trip";
 
 export interface TripListItemCardProps {
   trip: TripListItem;
   selected: boolean;
+  consumptionUnit: ConsumptionUnit;
+  currency: string;
   onSelect: (tripId: number) => void;
-  /** Shown when this trip can be merged with the following one. */
-  onMergeWithNext?: () => void;
   className?: string;
 }
 
 /**
- * One row of the history list.
- *
- * Mirrors the reference card: a small "Trip" caption, then the two headline
- * numbers separated by a square bullet. A road trip additionally shows its leg
- * count, and an unfinished drive is labelled rather than looking like history.
+ * Clean Instrument-Cluster history row: left glowing amber bar when selected,
+ * title or timestamp, headline distance + consumption in user's unit + duration + cost.
+ * Destructive/structural actions (merge, delete) live safely in the detail header.
  */
 export function TripListItemCard({
   trip,
   selected,
+  consumptionUnit,
+  currency,
   onSelect,
-  onMergeWithNext,
   className,
 }: TripListItemCardProps) {
   const { t } = useI18n();
+  const timestamp = formatDateTime(trip.startTime);
 
   return (
-    <div
+    <button
+      type="button"
       data-testid={`trip-item-${trip.id}`}
       data-selected={selected ? "true" : "false"}
+      aria-pressed={selected}
+      onClick={() => onSelect(trip.id)}
       className={cn(
-        "rounded-[20px] border transition-colors",
-        selected
-          ? "border-warm-500/60 bg-warm-500/[0.07]"
-          : "border-white/10 bg-white/[0.03] hover:border-white/20",
+        "group relative flex w-full shrink-0 flex-col gap-1.5 rounded-xl border-b border-warm-200/8 px-4 py-3 text-left transition-colors duration-150",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-warm-500/80",
+        selected ? "bg-warm-500/[0.09]" : "hover:bg-warm-100/[0.03]",
         className,
       )}
     >
-      <button
-        type="button"
-        aria-pressed={selected}
-        onClick={() => onSelect(trip.id)}
+      {/* Glowing left indicator bar */}
+      <span
+        aria-hidden="true"
         className={cn(
-          "flex w-full flex-col gap-1 px-5 py-3 text-left",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/70 rounded-[20px]",
+          "absolute inset-y-2.5 left-0 w-[3px] rounded-full transition-opacity duration-150",
+          selected
+            ? "bg-warm-500 opacity-100 shadow-[0_0_8px_rgba(218,140,5,0.65)]"
+            : "bg-warm-100/20 opacity-0 group-hover:opacity-50",
         )}
-      >
-        <span className="flex items-center gap-2 text-xs text-warm-100/50">
-          <span>{formatDateTime(trip.startTime)}</span>
-          {trip.isRoadTrip ? (
-            <span className="rounded-full bg-warm-500/20 px-2 text-[10px] uppercase tracking-wide text-warm-500">
-              {t("trip.history.roadTrip")}
-            </span>
-          ) : null}
-          {trip.status === "active" ? (
-            <span className="rounded-full bg-white/10 px-2 text-[10px] uppercase tracking-wide text-warm-100/60">
-              {t("trip.history.active")}
-            </span>
-          ) : null}
-        </span>
+      />
 
-        <span className="flex items-baseline gap-3 text-2xl tabular-nums text-warm-500">
-          <span>{formatDistanceKm(trip.totalDistanceKm)}</span>
-          <span aria-hidden="true" className="text-[0.6em] text-warm-500/70">
-            ■
-          </span>
-          <span>{formatLiters(trip.totalFuelLiters)}</span>
-          {trip.fuelCost !== null ? (
-            <>
-              <span aria-hidden="true" className="text-[0.6em] text-warm-500/70">
-                ■
-              </span>
-              <span>{formatMoney(trip.fuelCost)}</span>
-            </>
-          ) : null}
-        </span>
-
-        <span className="text-xs text-warm-100/40">
-          {trip.legs > 1
-            ? `${t("trip.history.legs", { count: trip.legs })} · `
-            : ""}
-          {formatDuration(trip.startTime, trip.endTime, t("trip.history.active"))}
-          {trip.avgConsumptionLPer100km !== null
-            ? ` · ${trip.avgConsumptionLPer100km.toFixed(2)} l/100km`
-            : ""}
-        </span>
-      </button>
-
-      {onMergeWithNext ? (
-        <div className="border-t border-white/5 px-3 py-1.5">
-          <button
-            type="button"
-            onClick={onMergeWithNext}
+      {/* Top metadata line */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
             className={cn(
-              "rounded-full px-2 py-0.5 text-[11px] text-warm-100/50",
-              "hover:text-warm-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/70",
+              "truncate text-sm tracking-wide",
+              trip.title ? "font-medium text-warm-100" : "tabular-nums text-warm-100/55",
             )}
           >
-            {t("trip.history.merge")}
-          </button>
+            {trip.title ?? timestamp}
+          </span>
+          {trip.title ? (
+            <span className="shrink-0 text-xs tabular-nums text-warm-100/40">{timestamp}</span>
+          ) : null}
         </div>
-      ) : null}
-    </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {trip.status === "active" ? (
+            <StatusPill
+              label={t("trip.history.active")}
+              toneClassName="border-warm-500/45 bg-warm-500/15 text-warm-300"
+              dotClassName="animate-pulse"
+            />
+          ) : null}
+          {trip.isRoadTrip ? (
+            <StatusPill
+              label={t("trip.history.legs", { count: trip.legs })}
+              toneClassName="border-warm-200/20 bg-warm-100/[0.06] text-warm-200/80"
+            />
+          ) : null}
+          <Route
+            aria-hidden="true"
+            strokeWidth={1.8}
+            className={cn(
+              "h-3.5 w-3.5",
+              trip.hasRoute ? "text-warm-400/70" : "text-warm-100/18",
+            )}
+          />
+        </div>
+      </div>
+
+      {/* Main telemetry line */}
+      <div className="flex items-baseline justify-between gap-3">
+        <div className="flex items-baseline gap-3 tabular-nums">
+          <span className="text-2xl font-light leading-none text-warm-50">
+            {formatDistanceKm(trip.totalDistanceKm)}
+          </span>
+          <span className="text-sm text-warm-400">
+            {formatConsumptionValue(trip.avgConsumptionLPer100km, consumptionUnit)}
+          </span>
+        </div>
+
+        <div className="flex items-baseline gap-2.5 text-xs tabular-nums text-warm-100/55">
+          <span>{formatDuration(trip.startTime, trip.endTime, t("trip.history.active"))}</span>
+          {trip.fuelCost !== null ? (
+            <>
+              <span className="text-warm-100/25">·</span>
+              <span className="text-warm-200/80">{formatMoney(trip.fuelCost, currency)}</span>
+            </>
+          ) : null}
+        </div>
+      </div>
+    </button>
   );
 }

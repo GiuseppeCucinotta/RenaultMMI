@@ -623,7 +623,13 @@ export class TripStore implements TripWriter {
 
   /* ------------------------------- trip lists ---------------------------- */
 
-  listTrips(options: { limit: number; offset: number; from?: number; to?: number }): {
+  listTrips(options: {
+    limit: number;
+    offset: number;
+    from?: number;
+    to?: number;
+    roadTripOnly?: boolean;
+  }): {
     trips: TripRecord[];
     total: number;
   } {
@@ -637,6 +643,9 @@ export class TripStore implements TripWriter {
       conditions.push("start_time < ?");
       params.push(options.to);
     }
+    if (options.roadTripOnly) {
+      conditions.push("is_road_trip = 1");
+    }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
     const totalFound = this.db
@@ -649,6 +658,25 @@ export class TripStore implements TripWriter {
       .all(...params, options.limit, options.offset);
 
     return { trips: asRows<TripRow>(found).map(toTripRecord), total: Number(total) };
+  }
+
+  /** Updates a trip's user-facing title (`null` clears it). Returns `null` when unknown. */
+  updateTripTitle(tripId: number, title: string | null, now = Date.now()): TripRecord | null {
+    const existing = this.getTrip(tripId);
+    if (!existing) return null;
+    this.db
+      .prepare("UPDATE trips SET title = ?, updated_at = ? WHERE id = ?")
+      .run(title, now, tripId);
+    return this.getTrip(tripId);
+  }
+
+  /**
+   * Deletes a trip and its stages/coordinates via `ON DELETE CASCADE`.
+   * Associated fuel events are preserved (`ON DELETE SET NULL`) so fuel history stays accurate.
+   */
+  deleteTrip(tripId: number): boolean {
+    const result = this.db.prepare("DELETE FROM trips WHERE id = ?").run(tripId);
+    return Number(result.changes) > 0;
   }
 
   tripCount(): number {
@@ -820,6 +848,52 @@ export class TripStore implements TripWriter {
         timestamp: event.timestamp,
         pricePerLiter,
         currency,
+      };
+    });
+  }
+
+  /**
+   * Logs a driver-entered refuel and its price per litre in one transaction.
+   * Immediately marked confirmed so it prices history on the next read.
+   */
+  recordManualRefuel(input: {
+    timestamp: number;
+    litersAdded: number;
+    pricePerLiter: number;
+    currency: string;
+  }): { event: FuelEventRecord; price: FuelPriceRecord } {
+    return this.transaction(() => {
+      const eventResult = this.db
+        .prepare(
+          `INSERT INTO fuel_events
+             (trip_id, stage_id, timestamp, liters_added, level_before_l, level_after_l, source, confirmed)
+           VALUES (NULL, NULL, ?, ?, NULL, NULL, 'manual', 1)`,
+        )
+        .run(input.timestamp, input.litersAdded);
+      const eventId = Number(eventResult.lastInsertRowid);
+
+      const priceResult = this.db
+        .prepare("INSERT INTO fuel_prices (timestamp, price_per_liter, currency) VALUES (?, ?, ?)")
+        .run(input.timestamp, input.pricePerLiter, input.currency);
+
+      return {
+        event: {
+          id: eventId,
+          tripId: null,
+          stageId: null,
+          timestamp: input.timestamp,
+          litersAdded: input.litersAdded,
+          levelBeforeL: null,
+          levelAfterL: null,
+          source: "manual",
+          confirmed: true,
+        },
+        price: {
+          id: Number(priceResult.lastInsertRowid),
+          timestamp: input.timestamp,
+          pricePerLiter: input.pricePerLiter,
+          currency: input.currency,
+        },
       };
     });
   }

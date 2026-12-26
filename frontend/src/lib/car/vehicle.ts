@@ -8,6 +8,7 @@
 import { clamp, formatReading, NO_READING } from "@/lib/math";
 import { LIGHT_IDS, OPENING_IDS, type LightId, type OpeningId, type PartId } from "@/lib/wireframe/manifest";
 import {
+  DEFAULT_TANK_LITERS,
   FUEL_LEVEL_RAW_FULL,
   VEHICLE_CLIMATE_IDS,
   VEHICLE_LIGHT_IDS as SHARED_VEHICLE_LIGHT_IDS,
@@ -27,6 +28,7 @@ const MODEL_OPENING_IDS = OPENING_IDS satisfies readonly VehicleOpeningId[];
 const SHARED_OPENING_IDS = SHARED_VEHICLE_OPENING_IDS satisfies readonly OpeningId[];
 
 export {
+  DEFAULT_TANK_LITERS,
   FUEL_LEVEL_RAW_FULL,
   NO_READING,
   VEHICLE_CLIMATE_IDS,

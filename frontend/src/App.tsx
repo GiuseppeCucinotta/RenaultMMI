@@ -77,6 +77,8 @@ function App() {
   const openMedia = useCallback(() => navigate("media"), [navigate]);
   const openPhone = useCallback(() => navigate("phone"), [navigate]);
   const openCar = useCallback(() => navigate("car"), [navigate]);
+  const openTripComputer = useCallback(() => navigate("trip-computer"), [navigate]);
+  const openTripHistory = useCallback(() => navigate("trip-history"), [navigate]);
 
   const homeApps = useMemo(() => {
     const targets: Record<string, NavId> = {
@@ -192,9 +194,9 @@ function App() {
       case "settings":
         return <SettingsView />;
       case "trip-computer":
-        return <TripComputerView />;
+        return <TripComputerView onOpenHistory={openTripHistory} />;
       case "trip-history":
-        return <TripHistoryView />;
+        return <TripHistoryView onOpenComputer={openTripComputer} />;
       case "car":
         return <CarView />;
       default:

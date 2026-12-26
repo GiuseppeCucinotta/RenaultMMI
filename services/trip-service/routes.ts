@@ -48,9 +48,16 @@ export interface TripRouteDeps {
   defaultFuelPrice: number;
   currency: string;
   broadcast: () => void;
+  /** Called on explicit data mutations (refuels, rename, delete, merge, split) to bump `dataRevision`. */
+  onDataChange?: () => void;
   /** Every vehicle sample's odometer goes here too: maintenance deadlines in kilometres follow it. */
   observeOdometer: (km: number | null) => void;
   logger: { log(message: string): void; warn(message: string): void };
+}
+
+function notifyDataChange(deps: TripRouteDeps): void {
+  if (deps.onDataChange) deps.onDataChange();
+  else deps.broadcast();
 }
 
 /* ------------------------------ query parsing ------------------------------ */
@@ -155,8 +162,16 @@ export function createTripRoutes(deps: TripRouteDeps): RouteTable {
         requireMethod(ctx, "GET");
         const limit = Math.min(integerParam(ctx, "limit", 50), 500);
         const offset = integerParam(ctx, "offset", 0);
-        const range = readRange(ctx);
-        sendJson(ctx.res, 200, deps.query.listTrips({ limit, offset, ...range }));
+        const explicitRange = readRange(ctx);
+        const preset = readPreset(ctx);
+        const range =
+          explicitRange.from !== undefined && explicitRange.to !== undefined
+            ? explicitRange
+            : preset && preset !== "all"
+              ? deps.query.resolvePeriod({ preset })
+              : {};
+        const roadTripOnly = ctx.url.searchParams.get("roadTripOnly") === "1";
+        sendJson(ctx.res, 200, deps.query.listTrips({ limit, offset, roadTripOnly, ...range }));
         return;
       }
 
@@ -168,11 +183,19 @@ export function createTripRoutes(deps: TripRouteDeps): RouteTable {
       // `/api/trips/<id>`
       const id = tripIdFrom(ctx);
       if (ctx.parts[3] === undefined) {
-        requireMethod(ctx, "GET");
-        const detail = deps.query.tripDetail(id);
-        if (!detail) throw new HttpError(404, `trip ${id} not found`);
-        sendJson(ctx.res, 200, detail);
-        return;
+        if (ctx.method === "GET") {
+          const detail = deps.query.tripDetail(id);
+          if (!detail) throw new HttpError(404, `trip ${id} not found`);
+          sendJson(ctx.res, 200, detail);
+          return;
+        }
+        if (ctx.method === "PATCH") {
+          return handleRenameTrip(ctx, deps, id);
+        }
+        if (ctx.method === "DELETE") {
+          return handleDeleteTrip(ctx, deps, id);
+        }
+        throw new HttpError(405, "GET, PATCH or DELETE required");
       }
 
       if (ctx.parts[3] === "coordinates") {
@@ -212,6 +235,11 @@ export function createTripRoutes(deps: TripRouteDeps): RouteTable {
         requireMethod(ctx, "GET");
         sendJson(ctx.res, 200, { prices: deps.query.listFuelPrices() });
         return;
+      }
+
+      if (sub === "manual") {
+        requireMethod(ctx, "POST");
+        return handleManualRefuel(ctx, deps);
       }
 
       throw new HttpError(404, `unknown fuel sub-resource "${sub ?? ""}"`);
@@ -275,8 +303,47 @@ async function handleMerge(ctx: RouteContext, deps: TripRouteDeps): Promise<void
   }
 
   deps.store.mergeTrips(earlier.id, later.id);
-  deps.broadcast();
+  notifyDataChange(deps);
   sendJson(ctx.res, 200, deps.query.tripDetail(earlier.id));
+}
+
+async function handleRenameTrip(
+  ctx: RouteContext,
+  deps: TripRouteDeps,
+  tripId: number,
+): Promise<void> {
+  requireTrip(deps, tripId);
+  const body = await ctx.body();
+  let nextTitle: string | null;
+  if (body.title === null || body.title === undefined) {
+    nextTitle = null;
+  } else if (typeof body.title === "string") {
+    const trimmed = body.title.trim();
+    if (trimmed.length > 60) {
+      throw new HttpError(400, "title must be at most 60 characters");
+    }
+    nextTitle = trimmed.length > 0 ? trimmed : null;
+  } else {
+    throw new HttpError(400, "title must be a string or null");
+  }
+
+  deps.store.updateTripTitle(tripId, nextTitle);
+  notifyDataChange(deps);
+  sendJson(ctx.res, 200, deps.query.tripDetail(tripId));
+}
+
+function handleDeleteTrip(
+  ctx: RouteContext,
+  deps: TripRouteDeps,
+  tripId: number,
+): void {
+  const trip = requireTrip(deps, tripId);
+  if (trip.status === "active") {
+    throw new HttpError(409, "cannot delete an active trip");
+  }
+  deps.store.deleteTrip(tripId);
+  notifyDataChange(deps);
+  sendJson(ctx.res, 200, { ok: true, id: tripId });
 }
 
 async function handleSplit(
@@ -297,7 +364,7 @@ async function handleSplit(
   }
 
   deps.store.splitTrip(tripId, stageId);
-  deps.broadcast();
+  notifyDataChange(deps);
   sendJson(ctx.res, 200, {
     trip: deps.query.tripDetail(tripId),
     trips: deps.query.listTrips({ limit: 50, offset: 0 }),
@@ -320,8 +387,37 @@ async function handleConfirmRefuel(
 
   const price = deps.store.confirmRefuel(eventId, pricePerLiter, currency);
   if (!price) throw new HttpError(404, `fuel event ${eventId} not found`);
-  deps.broadcast();
+  notifyDataChange(deps);
   sendJson(ctx.res, 200, { ok: true, price });
+}
+
+async function handleManualRefuel(
+  ctx: RouteContext,
+  deps: TripRouteDeps,
+): Promise<void> {
+  const body = await ctx.body();
+  const litersAdded = requireNumber(body.litersAdded, "litersAdded");
+  if (litersAdded <= 0 || litersAdded > 200) {
+    throw new HttpError(400, "litersAdded is outside a plausible range");
+  }
+  const pricePerLiter = requireNumber(body.pricePerLiter, "pricePerLiter");
+  if (pricePerLiter < 0 || pricePerLiter > 100) {
+    throw new HttpError(400, "pricePerLiter is outside a plausible range");
+  }
+  const currency = body.currency === undefined
+    ? deps.preferences().currency
+    : requireString(body.currency, "currency");
+  const timestamp =
+    body.timestamp === undefined ? Date.now() : requireNumber(body.timestamp, "timestamp");
+
+  const result = deps.store.recordManualRefuel({
+    timestamp,
+    litersAdded,
+    pricePerLiter,
+    currency,
+  });
+  notifyDataChange(deps);
+  sendJson(ctx.res, 200, { ok: true, ...result });
 }
 
 /** Development-only simulation control. Never registered in production. */
@@ -423,7 +519,7 @@ async function handleDev(ctx: RouteContext, deps: TripRouteDeps): Promise<void> 
           priced += 1;
         }
 
-        deps.broadcast();
+        notifyDataChange(deps);
         sendJson(ctx.res, 200, {
           ok: true,
           seeded: scenarioId,

@@ -22,6 +22,9 @@ import {
 import type { TripConfig } from "../../services/trip-service/config.js";
 import { DEFAULT_PREFERENCES } from "../../services/trip-service/types.js";
 import {
+  deleteTrip,
+  fetchFuelEvents,
+  fetchFuelPrices,
   fetchTripCoordinates,
   fetchTripDetail,
   fetchTripPeriods,
@@ -30,7 +33,9 @@ import {
   fetchTripSummary,
   fetchTrips,
   mergeTrips,
+  recordManualFuelEvent,
   splitTrip,
+  updateTripTitle,
 } from "@/services/trip";
 import { formatDelta, formatDay, projectRoute } from "@/lib/trip-view";
 import { TRIP_MAP_VIEWPORT } from "@/constants/trip";
@@ -499,5 +504,41 @@ test("every card arrives complete, so the renderer never aggregates", async () =
       assert.equal(typeof card.unit, "string");
       assert.ok(card.trend, "a card always carries its trend, even when not comparable");
     }
+    assert.ok(summary.insights, "summary includes backend insights");
+    assert.equal(summary.insights?.tripCount, 1);
+  });
+});
+
+test("renderer client exercises manual refuel, rename, roadTrip filter, and delete end-to-end", async () => {
+  await withTripService(async ({ baseUrl, telemetry, gps, park }) => {
+    const first = new ScriptedDrive(telemetry, gps, T0, 20_000);
+    first.minutes(20, 70).park(20, true);
+    const second = new ScriptedDrive(telemetry, gps, first.now + 40 * MINUTE, 20_500);
+    second.startAtHome().minutes(15, 80).park(20).minutes(15, 80).park(20, true);
+    park(second.now);
+
+    // Record manual fuel price before the drive -> prices trips immediately
+    const manual = await recordManualFuelEvent(baseUrl, {
+      litersAdded: 32,
+      pricePerLiter: 1.85,
+      currency: "EUR",
+      timestamp: T0,
+    });
+    assert.equal(manual.ok, true);
+    assert.equal((await fetchFuelEvents(baseUrl)).length, 1);
+    assert.equal((await fetchFuelPrices(baseUrl)).length, 1);
+
+    const roadTrips = await fetchTrips(baseUrl, { roadTripOnly: true });
+    assert.equal(roadTrips.total, 1);
+    assert.equal(roadTrips.trips[0].isRoadTrip, true);
+    assert.ok((roadTrips.trips[0].fuelCost ?? 0) > 0);
+
+    const tripId = roadTrips.trips[0].id;
+    const renamed = await updateTripTitle(baseUrl, tripId, "Weekend Trip");
+    assert.equal(renamed.title, "Weekend Trip");
+
+    const removed = await deleteTrip(baseUrl, tripId);
+    assert.equal(removed.ok, true);
+    assert.equal((await fetchTrips(baseUrl)).total, 1);
   });
 });

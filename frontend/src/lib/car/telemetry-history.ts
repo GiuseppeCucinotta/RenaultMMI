@@ -4,6 +4,16 @@
  */
 import type { VehicleState } from "@/lib/car/vehicle";
 import { clamp, isFiniteReading } from "@/lib/math";
+import {
+  buildSparklinePaths as buildSharedSparklinePaths,
+  latestSparklinePoint as latestSharedSparklinePoint,
+  sparklineY,
+  type SparklineOptions,
+  type SparklinePaths,
+  type SparklinePoint,
+} from "@/lib/svg-geometry";
+
+export { sparklineY, type SparklineOptions, type SparklinePaths, type SparklinePoint };
 
 /** Fixed 60-second rolling window sampled at 1 Hz. */
 export const HISTORY_CAPACITY = 60;
@@ -24,19 +34,6 @@ export interface TelemetrySample {
   outsideTempC: number | null;
 }
 
-export interface SparklineOptions {
-  width: number;
-  height: number;
-  min: number;
-  max: number;
-  capacity?: number;
-}
-
-export interface SparklinePaths {
-  stroke: string;
-  fill: string;
-}
-
 export type CoolantStatus = "unknown" | "cold" | "optimal" | "hot";
 export type OutsideStatus = "unknown" | "freezing" | "normal" | "hot";
 export type IntakeStatus = "unknown" | "normal" | "warm";
@@ -48,11 +45,6 @@ export type BatteryStatus =
   | "charging"
   | "alternatorLow"
   | "overvoltage";
-
-const fmt = (value: number): string => {
-  const rounded = Number(value.toFixed(2));
-  return Object.is(rounded, -0) ? "0" : String(rounded);
-};
 
 /** Snapshot the charted telemetry fields from the live vehicle state. */
 export function sampleFromVehicle(vehicle: VehicleState): TelemetrySample {
@@ -80,127 +72,34 @@ export function appendHistory(
   return [...samples.slice(start), next];
 }
 
-/** Map a scalar reading onto the sparkline's vertical SVG coordinate (`min` → `height`, `max` → `0`). */
-export function sparklineY(value: number, height: number, min: number, max: number): number {
-  if (height <= 0 || max <= min) return 0;
-  const ratio = (clamp(value, min, max) - min) / (max - min);
-  return height - ratio * height;
-}
-
 /**
- * Build right-aligned SVG `d` paths for a rolling sparkline window.
- *
- * New samples stream in from the right edge (`x = width`) across `capacity` slots. Missing (`null`
- * or non-finite) samples break the polyline with a fresh `M` command and close separate fill
- * polygons so gaps never drop to zero or bridge across unknown data.
+ * Build right-aligned SVG `d` paths for a rolling 60 s sparkline window.
+ * Delegates to the shared `lib/svg-geometry` builder with `HISTORY_CAPACITY` default.
  */
 export function buildSparklinePaths(
   values: readonly (number | null)[],
   opts: SparklineOptions,
 ): SparklinePaths {
-  const { width, height, min, max } = opts;
-  const capacity = opts.capacity ?? HISTORY_CAPACITY;
-  if (values.length === 0 || width <= 0 || height <= 0 || max <= min || capacity <= 0) {
-    return { stroke: "", fill: "" };
-  }
-
-  const slice = values.length > capacity ? values.slice(values.length - capacity) : values;
-  const offset = capacity - slice.length;
-  const stepX = capacity > 1 ? width / (capacity - 1) : 0;
-
-  interface Point {
-    x: number;
-    y: number;
-  }
-
-  const runs: Point[][] = [];
-  let current: Point[] = [];
-
-  for (let i = 0; i < slice.length; i += 1) {
-    const raw = slice[i];
-    if (!isFiniteReading(raw)) {
-      if (current.length > 0) {
-        runs.push(current);
-        current = [];
-      }
-      continue;
-    }
-    const slot = offset + i;
-    const x = capacity > 1 ? slot * stepX : width;
-    const y = sparklineY(raw, height, min, max);
-    current.push({ x, y });
-  }
-  if (current.length > 0) {
-    runs.push(current);
-  }
-
-  if (runs.length === 0) {
-    return { stroke: "", fill: "" };
-  }
-
-  const strokeParts: string[] = [];
-  const fillParts: string[] = [];
-  const baseY = fmt(height);
-
-  for (const run of runs) {
-    if (run.length === 1) {
-      const p = run[0];
-      const px = fmt(p.x);
-      const py = fmt(p.y);
-      strokeParts.push(`M ${px} ${py} L ${px} ${py}`);
-      continue;
-    }
-
-    const head = run[0];
-    const tail = run[run.length - 1];
-    const lineSegments = run
-      .slice(1)
-      .map((p) => `L ${fmt(p.x)} ${fmt(p.y)}`)
-      .join(" ");
-
-    strokeParts.push(`M ${fmt(head.x)} ${fmt(head.y)} ${lineSegments}`);
-    fillParts.push(
-      `M ${fmt(head.x)} ${baseY} L ${fmt(head.x)} ${fmt(head.y)} ${lineSegments} L ${fmt(tail.x)} ${baseY} Z`,
-    );
-  }
-
-  return {
-    stroke: strokeParts.join(" "),
-    fill: fillParts.join(" "),
-  };
-}
-
-export interface SparklinePoint {
-  readonly x: number;
-  readonly y: number;
+  return buildSharedSparklinePaths(values, {
+    ...opts,
+    capacity: opts.capacity ?? HISTORY_CAPACITY,
+    align: opts.align ?? "right",
+  });
 }
 
 /**
- * Coordinates of the latest (rightmost) valid sample in a right-aligned sparkline, or `null`
- * when no valid point exists. Used to anchor the live beacon dot and current-value guide line.
+ * Coordinates of the latest (rightmost) valid sample in a rolling 60 s sparkline.
+ * Delegates to the shared `lib/svg-geometry` helper with `HISTORY_CAPACITY` default.
  */
 export function latestSparklinePoint(
   values: readonly (number | null)[],
   opts: SparklineOptions,
 ): SparklinePoint | null {
-  const { width, height, min, max } = opts;
-  const capacity = opts.capacity ?? HISTORY_CAPACITY;
-  if (values.length === 0 || width <= 0 || height <= 0 || capacity <= 0) return null;
-
-  const slice = values.length > capacity ? values.slice(values.length - capacity) : values;
-  const slots = Math.max(1, capacity - 1);
-  const startSlot = capacity - slice.length;
-
-  for (let i = slice.length - 1; i >= 0; i--) {
-    const raw = slice[i];
-    if (!isFiniteReading(raw)) continue;
-    const slot = startSlot + i;
-    const x = capacity === 1 ? width : (slot / slots) * width;
-    const y = sparklineY(raw, height, min, max);
-    return { x: Number(x.toFixed(2)), y: Number(y.toFixed(2)) };
-  }
-
-  return null;
+  return latestSharedSparklinePoint(values, {
+    ...opts,
+    capacity: opts.capacity ?? HISTORY_CAPACITY,
+    align: opts.align ?? "right",
+  });
 }
 
 /** Classify engine coolant temperature (°C): `< 75` cold, `75..98` optimal, `> 98` hot. */

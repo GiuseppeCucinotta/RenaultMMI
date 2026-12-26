@@ -1,31 +1,34 @@
+import { TrendingDown, TrendingUp } from "lucide-react";
+
+import type { TrendTone } from "@/lib/trip-view";
 import { cn } from "@/lib/utils";
 import type { TrendDirection } from "@/types/trip";
 
 export interface TrendArrowProps {
   direction: TrendDirection;
+  tone?: TrendTone;
   className?: string;
 }
 
+const TONE_CLASS: Record<TrendTone, string> = {
+  positive: "text-emerald-400",
+  negative: "text-amber-400",
+  neutral: "text-warm-300/80",
+};
+
 /**
- * The card's trend indicator: the filled triangle from the design reference.
- *
- * Drawn inline rather than loaded from an asset so it inherits the amber token
- * and scales with the card. `neutral` renders nothing at all — an arrow is a
- * claim about a change, and there is none to make.
+ * Semantic trend glyph. `neutral` direction renders nothing — an arrow is a claim
+ * about a real change against a comparable preceding period.
  */
-export function TrendArrow({ direction, className }: TrendArrowProps) {
+export function TrendArrow({ direction, tone = "neutral", className }: TrendArrowProps) {
   if (direction === "neutral") return null;
-
-  const points = direction === "up" ? "12,4 22,20 2,20" : "12,20 22,4 2,4";
-
+  const Icon = direction === "up" ? TrendingUp : TrendingDown;
   return (
-    <svg
-      viewBox="0 0 24 24"
+    <Icon
       aria-hidden="true"
       data-trend-direction={direction}
-      className={cn("h-6 w-6 shrink-0", className)}
-    >
-      <polygon points={points} className="fill-warm-500" />
-    </svg>
+      strokeWidth={2}
+      className={cn("h-4 w-4 shrink-0", TONE_CLASS[tone], className)}
+    />
   );
 }

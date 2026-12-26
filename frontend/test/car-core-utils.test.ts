@@ -31,7 +31,12 @@ import {
   NO_READING,
   stepSmoothedValue,
 } from "@/lib/math";
-import { arcPath, polarPoint } from "@/lib/svg-geometry";
+import {
+  arcPath,
+  buildSparklinePaths,
+  latestSparklinePoint,
+  polarPoint,
+} from "@/lib/svg-geometry";
 import {
   FUEL_LEVEL_RAW_FULL as SHARED_FUEL_LEVEL_RAW_FULL,
   VEHICLE_LIGHT_IDS as SHARED_VEHICLE_LIGHT_IDS,
@@ -108,6 +113,29 @@ describe("lib/svg-geometry", () => {
     assert.match(arcPath(100, 100, 50, 0, 90), /^M 100 50 A 50 50 0 0 1 150 100$/);
     assert.match(arcPath(100, 100, 50, -135, 135), /^M [\d.]+ [\d.]+ A 50 50 0 1 1 [\d.]+ [\d.]+$/);
     assert.match(arcPath(100, 100, 50, 90, 0), /^M 150 100 A 50 50 0 0 0 100 50$/);
+  });
+
+  test("buildSparklinePaths supports stretched full-width series and gap breaks", () => {
+    const paths = buildSparklinePaths([10, 20, null, 30, 40], {
+      width: 100,
+      height: 50,
+      min: 0,
+      max: 50,
+      align: "stretch",
+    });
+    // Two separate runs separated by the null gap
+    assert.equal(paths.stroke.split("M ").length - 1, 2);
+    assert.ok(paths.stroke.startsWith("M 0 40 L 25 30"));
+    assert.ok(paths.fill.includes("Z"));
+
+    const tip = latestSparklinePoint([10, 20, null, 30, 40], {
+      width: 100,
+      height: 50,
+      min: 0,
+      max: 50,
+      align: "stretch",
+    });
+    assert.deepEqual(tip, { x: 100, y: 10 });
   });
 });
 

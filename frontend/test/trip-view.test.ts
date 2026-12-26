@@ -3,9 +3,15 @@ import { test } from "node:test";
 
 import {
   arrowDirection,
+  bucketConsumption,
+  buildRouteHeatmap,
+  buildRouteProfileSeries,
+  buildTripChartModel,
+  estimateLiveTank,
   formatDateTime,
   formatDay,
   formatDelta,
+  formatDeltaPercent,
   formatDistanceKm,
   formatDuration,
   formatLiters,
@@ -15,10 +21,16 @@ import {
   formatSeconds,
   isCurrencyUnit,
   isTripDataLoading,
+  movingRatioPct,
   niceScaleBarMeters,
+  pointIndexAtRatio,
   projectRoute,
+  splitMetricDisplay,
+  stepFuelLiters,
+  stepFuelPrice,
+  trendTone,
 } from "@/lib/trip-view";
-import type { TripCoordinate, TripMetric } from "@/types/trip";
+import type { TripCoordinate, TripMetric, TripSeries } from "@/types/trip";
 
 /**
  * The renderer's own decisions.
@@ -217,4 +229,126 @@ test("the scale bar rounds up so it never overstates the distance", () => {
   assert.equal(niceScaleBarMeters(0.5), 100);
   assert.equal(formatScaleBar(500), "500 m");
   assert.equal(formatScaleBar(2000), "2 km");
+});
+
+/* ----------------------- redesign presentation helpers -------------------- */
+
+test("splitMetricDisplay separates hero values and units cleanly", () => {
+  assert.deepEqual(splitMetricDisplay("27.43 km/l"), { value: "27.43", unit: "km/l" });
+  assert.deepEqual(splitMetricDisplay("68,94 €"), { value: "68,94", unit: "€" });
+  assert.deepEqual(splitMetricDisplay("€15.54"), { value: "15.54", unit: "€" });
+  assert.deepEqual(splitMetricDisplay("--"), { value: "--", unit: "" });
+});
+
+test("trendTone respects metric polarity including l/100km vs km/l inversion", () => {
+  const down = { delta: -0.5, direction: "down" as const, comparable: true, previousValue: 6.5 };
+  const up = { delta: 0.5, direction: "up" as const, comparable: true, previousValue: 6.5 };
+
+  assert.equal(trendTone("avgConsumption", metric({ unit: "l_per_100km", trend: down })), "positive");
+  assert.equal(trendTone("avgConsumption", metric({ unit: "l_per_100km", trend: up })), "negative");
+  assert.equal(trendTone("avgConsumption", metric({ unit: "km_per_l", trend: up })), "positive");
+  assert.equal(trendTone("avgConsumption", metric({ unit: "km_per_l", trend: down })), "negative");
+  assert.equal(trendTone("spent", metric({ unit: "EUR", trend: down })), "positive");
+  assert.equal(trendTone("spent", metric({ unit: "EUR", trend: up })), "negative");
+  assert.equal(trendTone("distance", metric({ unit: "km", trend: up })), "neutral");
+});
+
+test("formatDeltaPercent formats percentage change and omits zero/non-comparable deltas", () => {
+  assert.equal(
+    formatDeltaPercent(
+      metric({ trend: { delta: 2, direction: "up", comparable: true, previousValue: 10 } }),
+    ),
+    "+20%",
+  );
+  assert.equal(
+    formatDeltaPercent(
+      metric({ trend: { delta: -1, direction: "down", comparable: true, previousValue: 10 } }),
+    ),
+    "-10%",
+  );
+  assert.equal(
+    formatDeltaPercent(
+      metric({ trend: { delta: 1, direction: "up", comparable: false, previousValue: 10 } }),
+    ),
+    null,
+  );
+});
+
+test("estimateLiveTank derives litres and range from calibrated 50 L Grand Modus tank", () => {
+  assert.deepEqual(estimateLiveTank(null, 6), {
+    percent: null,
+    liters: null,
+    estimatedRangeKm: null,
+  });
+  const half = estimateLiveTank(28, 5, 50);
+  assert.equal(half.percent, 50);
+  assert.equal(half.liters, 25);
+  assert.equal(half.estimatedRangeKm, 500);
+});
+
+test("buildTripChartModel builds bars, smooth consumption curve, average line, and axis ticks", () => {
+  const series: TripSeries = {
+    from: 0,
+    to: 3 * 86_400_000,
+    granularity: "day",
+    empty: false,
+    buckets: [
+      { start: 0, end: 86_400_000, distanceKm: 50, liters: 3, cost: 5.4 },
+      { start: 86_400_000, end: 2 * 86_400_000, distanceKm: 0, liters: 0, cost: 0 },
+      { start: 2 * 86_400_000, end: 3 * 86_400_000, distanceKm: 100, liters: 5, cost: 9.0 },
+    ],
+  };
+
+  assert.equal(bucketConsumption(series.buckets[0], "l_per_100km"), 6);
+  assert.equal(bucketConsumption(series.buckets[1], "l_per_100km"), null);
+
+  const model = buildTripChartModel(series, "consumption", "l_per_100km", {
+    width: 600,
+    height: 200,
+    padLeft: 10,
+    padRight: 40,
+    padTop: 10,
+    padBottom: 20,
+  });
+  assert.ok(model);
+  assert.equal(model.bars.length, 3);
+  assert.equal(model.lineDots.length, 2);
+  assert.ok(model.linePath.startsWith("M "));
+  assert.ok(model.areaPath.endsWith("Z"));
+  assert.equal(model.averageValue, 5.5);
+  assert.equal(model.yTicks.length, 3);
+  assert.ok(model.xTicks.length >= 2);
+});
+
+test("buildRouteHeatmap & buildRouteProfileSeries colorize speed/consumption and map scrub ratios", () => {
+  const coords: TripCoordinate[] = [
+    { timestamp: 1000, lat: 44.64, lon: 10.92, speedKmh: 30, consumptionLPer100km: 8 },
+    { timestamp: 2000, lat: 44.65, lon: 10.93, speedKmh: 70, consumptionLPer100km: 5 },
+    { timestamp: 3000, lat: 44.66, lon: 10.94, speedKmh: 110, consumptionLPer100km: 6.5 },
+  ];
+  const projected = projectRoute(coords, VIEWPORT);
+  assert.ok(projected);
+
+  const speedHeat = buildRouteHeatmap(projected, coords, "speed");
+  assert.equal(speedHeat.hasSpeedData, true);
+  assert.equal(speedHeat.segments.length, 2);
+  assert.equal(speedHeat.minValue, 30);
+  assert.equal(speedHeat.maxValue, 110);
+  assert.notEqual(speedHeat.segments[0].color, speedHeat.segments[1].color);
+
+  const profile = buildRouteProfileSeries(coords, "speed");
+  assert.equal(profile.hasData, true);
+  assert.deepEqual(profile.values, [30, 70, 110]);
+  assert.equal(pointIndexAtRatio(3, 0), 0);
+  assert.equal(pointIndexAtRatio(3, 0.5), 1);
+  assert.equal(pointIndexAtRatio(3, 1), 2);
+});
+
+test("movingRatioPct and fuel steppers clamp safely", () => {
+  assert.equal(movingRatioPct(0, 0), null);
+  assert.equal(movingRatioPct(900, 100), 90);
+  assert.equal(stepFuelPrice(1.8, 1), 1.81);
+  assert.equal(stepFuelPrice(0.1, -1), 0.1);
+  assert.equal(stepFuelLiters(35, 1), 36);
+  assert.equal(stepFuelLiters(1, -1), 1);
 });

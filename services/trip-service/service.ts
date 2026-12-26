@@ -78,6 +78,8 @@ export class TripService extends BaseMediaService<TripState> {
   private readonly now: () => Date;
   /** Moves with every change to the maintenance list or the odometer; open screens refetch on it. */
   private maintenanceRevision = 0;
+  /** Moves on explicit trip/fuel mutations (rename, delete, merge, split, refuel); open screens refetch on it. */
+  private dataRevision = 0;
   /** The last odometer reading written down, so a drive stores one row a kilometre, not one a sample. */
   private odometerSeenKm: number | null = null;
   /** Wall-clock ms when the most recent real telemetry sample arrived (for idle auto-suspend guard). */
@@ -265,6 +267,7 @@ export class TripService extends BaseMediaService<TripState> {
       status: this.ingestStatus,
       preferences: this.engine.preferencesSnapshot,
       tripCount: this.store.tripCount(),
+      dataRevision: this.dataRevision,
       maintenance: this.maintenanceState(),
     };
   }
@@ -292,6 +295,10 @@ export class TripService extends BaseMediaService<TripState> {
       defaultFuelPrice: this.config.defaultFuelPrice,
       currency: this.config.currency,
       broadcast: () => this.broadcast(),
+      onDataChange: () => {
+        this.dataRevision += 1;
+        this.broadcast();
+      },
       observeOdometer: (km) => this.observeOdometer(km),
       logger: this.logger,
     });

@@ -1058,3 +1058,164 @@ test("VehicleServiceTelemetrySource streams live UDP packets from VehicleService
     store.close();
   }
 });
+
+/* ----------------------- redesign backend extensions ---------------------- */
+
+test("summary exposes backend-computed insights for both empty and populated windows", async () => {
+  await withService(async (harness) => {
+    const empty = await apiGet<{
+      hasData: boolean;
+      insights: {
+        tripCount: number;
+        costPerKmFormatted: string;
+        avgSpeedKmh: number | null;
+        pendingRefuels: number;
+      };
+    }>(`${harness.baseUrl}/api/summary?preset=all`);
+    assert.equal(empty.status, 200);
+    assert.equal(empty.body.hasData, false);
+    assert.equal(empty.body.insights.tripCount, 0);
+    assert.equal(empty.body.insights.costPerKmFormatted, "--");
+    assert.equal(empty.body.insights.avgSpeedKmh, null);
+
+    await seedTrip(harness);
+    const populated = await apiGet<{
+      hasData: boolean;
+      insights: {
+        tripCount: number;
+        avgTripDistanceKm: number | null;
+        avgSpeedKmh: number | null;
+        movingSeconds: number;
+      };
+    }>(`${harness.baseUrl}/api/summary?preset=all`);
+    assert.equal(populated.status, 200);
+    assert.equal(populated.body.hasData, true);
+    assert.equal(populated.body.insights.tripCount, 1);
+    assert.ok((populated.body.insights.avgTripDistanceKm ?? 0) > 10);
+    assert.ok((populated.body.insights.avgSpeedKmh ?? 0) > 20);
+    assert.ok(populated.body.insights.movingSeconds > 0);
+  });
+});
+
+test("trips can be filtered by roadTripOnly, renamed via PATCH, and deleted when completed", async () => {
+  await withService(
+    async (harness) => {
+      const { baseUrl } = harness;
+      // Trip 1: normal single-stage trip (starts and ends at home)
+      const driver = new Driver(harness.source, harness.gps, T0);
+      driver.minutes(15, 60).park(20);
+      harness.park();
+
+      // Trip 2: two-stage road trip (layover away from home)
+      const roadDriver = new Driver(harness.source, harness.gps, T0 + 24 * 60 * MINUTE);
+      roadDriver.minutes(15, 80).park(20).minutes(15, 80).park(20);
+      harness.park();
+
+      const allTrips = await apiGet<{ trips: { id: number; isRoadTrip: boolean }[]; total: number }>(
+        `${baseUrl}/api/trips`,
+      );
+      assert.equal(allTrips.body.total, 2);
+
+      const roadOnly = await apiGet<{ trips: { id: number; isRoadTrip: boolean }[]; total: number }>(
+        `${baseUrl}/api/trips?roadTripOnly=1`,
+      );
+      assert.equal(roadOnly.status, 200);
+      assert.equal(roadOnly.body.total, 1);
+      assert.equal(roadOnly.body.trips[0].isRoadTrip, true);
+
+      const targetId = roadOnly.body.trips[0].id;
+      const beforeState = await apiGet<{ dataRevision: number }>(`${baseUrl}/api/state`);
+
+      // Rename trip
+      const renamedRes = await fetch(`${baseUrl}/api/trips/${targetId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "  Passo Abetone  " }),
+      });
+      assert.equal(renamedRes.status, 200);
+      const renamed = (await renamedRes.json()) as { title: string | null };
+      assert.equal(renamed.title, "Passo Abetone");
+
+      // Reject overly long titles
+      const tooLong = await fetch(`${baseUrl}/api/trips/${targetId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "x".repeat(61) }),
+      });
+      assert.equal(tooLong.status, 400);
+
+      // Clear title with empty string
+      const clearedRes = await fetch(`${baseUrl}/api/trips/${targetId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "   " }),
+      });
+      assert.equal(clearedRes.status, 200);
+      assert.equal(((await clearedRes.json()) as { title: string | null }).title, null);
+
+      // Delete completed trip
+      const deletedRes = await fetch(`${baseUrl}/api/trips/${targetId}`, { method: "DELETE" });
+      assert.equal(deletedRes.status, 200);
+      assert.equal((await apiGet(`${baseUrl}/api/trips/${targetId}`)).status, 404);
+
+      const afterState = await apiGet<{ dataRevision: number }>(`${baseUrl}/api/state`);
+      assert.ok(afterState.body.dataRevision > beforeState.body.dataRevision);
+    },
+    {
+      preferences: {
+        homeGeofenceLat: MODENA.lat,
+        homeGeofenceLon: MODENA.lon,
+        homeGeofenceRadiusM: 300,
+      },
+    },
+  );
+});
+
+test("DELETE /api/trips/:id refuses an active trip with 409", async () => {
+  await withService(async (harness) => {
+    const driver = new Driver(harness.source, harness.gps, T0);
+    driver.minutes(5, 60); // intentionally left open/active
+    const open = harness.store.getOpenTrip();
+    assert.ok(open);
+
+    const res = await fetch(`${harness.baseUrl}/api/trips/${open.id}`, { method: "DELETE" });
+    assert.equal(res.status, 409);
+  });
+});
+
+test("POST /api/fuel/manual records a confirmed refuel and derives fuelCost on trips", async () => {
+  await withService(async (harness) => {
+    await seedTrip(harness);
+
+    // Reject invalid liters
+    assert.equal(
+      (await apiPost(`${harness.baseUrl}/api/fuel/manual`, { litersAdded: 0, pricePerLiter: 1.8 }))
+        .status,
+      400,
+    );
+
+    const res = await apiPost<{
+      ok: boolean;
+      event: { source: string; confirmed: boolean; litersAdded: number };
+      price: { pricePerLiter: number };
+    }>(`${harness.baseUrl}/api/fuel/manual`, {
+      litersAdded: 35,
+      pricePerLiter: 1.82,
+      currency: "EUR",
+      timestamp: T0,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.event.source, "manual");
+    assert.equal(res.body.event.confirmed, true);
+    assert.equal(res.body.price.pricePerLiter, 1.82);
+
+    const list = await apiGet<{ trips: { fuelCost: number | null }[] }>(
+      `${harness.baseUrl}/api/trips`,
+    );
+    assert.ok(
+      (list.body.trips[0]?.fuelCost ?? 0) > 0,
+      "manual fuel price must derive trip fuelCost on read",
+    );
+  });
+});

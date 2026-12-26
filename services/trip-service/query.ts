@@ -23,6 +23,7 @@ import type {
   SeriesBucket,
   StageRecord,
   SummaryCardSet,
+  SummaryInsights,
   TripDetail,
   TripPreferences,
   TripRecord,
@@ -50,6 +51,8 @@ export interface WindowMetrics {
   hasPricedData: boolean;
   avgConsumptionLPer100km: number | null;
   avgConsumptionKmPerL: number | null;
+  movingSeconds: number;
+  idleSeconds: number;
   tripCount: number;
   stageCount: number;
   firstStageAt: number | null;
@@ -69,6 +72,7 @@ export interface SummaryReport {
   period: SummaryPeriod;
   cards: SummaryCardSet;
   hasData: boolean;
+  insights: SummaryInsights;
 }
 
 export interface TripStats {
@@ -129,6 +133,36 @@ export class TripQueryService {
       // An unknown ISO code must not blank the card.
       return `${rounded} ${currency}`;
     }
+  }
+
+  private formatCostPerKm(value: number | null, currency: string): string {
+    if (value === null || !Number.isFinite(value)) return "--";
+    return `${this.formatMoney(value, currency)}/km`;
+  }
+
+  private latestFuelPrice(): SummaryInsights["latestFuelPrice"] {
+    const prices = this.store.listFuelPrices();
+    if (prices.length === 0) return null;
+    const latest = prices[prices.length - 1];
+    return {
+      pricePerLiter: latest.pricePerLiter,
+      currency: latest.currency,
+      timestamp: latest.timestamp,
+    };
+  }
+
+  private tripCostForStages(
+    stages: readonly StageRecord[],
+    ledger: { costOf: (stage: StageRecord) => number | null },
+  ): number | null {
+    const priced = stages
+      .map((stage) => ledger.costOf(stage))
+      .filter((cost): cost is number => cost !== null);
+    if (priced.length === 0) return null;
+    return round(
+      priced.reduce((sum, cost) => sum + cost, 0),
+      MONEY_DIGITS,
+    );
   }
 
   private consumptionUnit(prefs: TripPreferences): string {
@@ -214,6 +248,8 @@ export class TripQueryService {
         ? { lPer100km: (liters / distanceKm) * 100, kmPerL: toKmPerL((liters / distanceKm) * 100) }
         : { lPer100km: null, kmPerL: null };
 
+    const movingSeconds = stages.reduce((sum, stage) => sum + stage.movingSeconds, 0);
+    const idleSeconds = stages.reduce((sum, stage) => sum + stage.idleSeconds, 0);
     const tripIds = new Set(stages.map((stage) => stage.tripId));
     const times = stages.map((stage) => stage.startTime);
 
@@ -224,6 +260,8 @@ export class TripQueryService {
       hasPricedData,
       avgConsumptionLPer100km: consumption.lPer100km,
       avgConsumptionKmPerL: consumption.kmPerL,
+      movingSeconds: round(movingSeconds, 0),
+      idleSeconds: round(idleSeconds, 0),
       tripCount: tripIds.size,
       stageCount: stages.length,
       firstStageAt: times.length > 0 ? Math.min(...times) : null,
@@ -253,6 +291,9 @@ export class TripQueryService {
 
     const unit = this.consumptionUnit(prefs);
 
+    const latestFuelPrice = this.latestFuelPrice();
+    const pendingRefuels = this.store.countPendingRefuels();
+
     // A window with no trips has no metrics at all. Reporting `0 km` would be a
     // claim about the user's driving; `--` is the truth, and the comparison is
     // not comparable rather than a flat zero.
@@ -281,6 +322,17 @@ export class TripQueryService {
           avgConsumption: empty(unit),
         },
         hasData: false,
+        insights: {
+          tripCount: 0,
+          avgTripDistanceKm: null,
+          avgSpeedKmh: null,
+          movingSeconds: 0,
+          idleSeconds: 0,
+          costPerKm: null,
+          costPerKmFormatted: "--",
+          latestFuelPrice,
+          pendingRefuels,
+        },
       };
     }
 
@@ -315,6 +367,17 @@ export class TripQueryService {
       CONSUMPTION_DIGITS,
     );
 
+    const costPerKm =
+      current.spent !== null && current.distanceKm > 0
+        ? round(current.spent / current.distanceKm, 3)
+        : null;
+    const avgTripDistanceKm =
+      current.tripCount > 0 ? round(current.distanceKm / current.tripCount, DISTANCE_DIGITS) : null;
+    const avgSpeedKmh =
+      current.movingSeconds > 0
+        ? round(current.distanceKm / (current.movingSeconds / 3600), 1)
+        : null;
+
     return {
       period: {
         preset: options.preset ?? (options.from !== undefined ? "custom" : "30d"),
@@ -325,6 +388,17 @@ export class TripQueryService {
       },
       cards: { distance, liters, spent, avgConsumption },
       hasData: current.stageCount > 0,
+      insights: {
+        tripCount: current.tripCount,
+        avgTripDistanceKm,
+        avgSpeedKmh,
+        movingSeconds: current.movingSeconds,
+        idleSeconds: current.idleSeconds,
+        costPerKm,
+        costPerKmFormatted: this.formatCostPerKm(costPerKm, prefs.currency),
+        latestFuelPrice,
+        pendingRefuels,
+      },
     };
   }
 
@@ -409,11 +483,18 @@ export class TripQueryService {
 
   /* --------------------------------- trips ------------------------------- */
 
-  listTrips(options: { limit: number; offset: number; from?: number; to?: number }): {
+  listTrips(options: {
+    limit: number;
+    offset: number;
+    from?: number;
+    to?: number;
+    roadTripOnly?: boolean;
+  }): {
     trips: TripListItem[];
     total: number;
   } {
     const { trips, total } = this.store.listTrips(options);
+    const ledger = trips.length > 0 ? this.costLedger() : null;
     return {
       trips: trips.map((trip) => {
         const stages = this.store.listStages(trip.id);
@@ -421,8 +502,10 @@ export class TripQueryService {
           trip.totalDistanceKm > 0
             ? (trip.totalFuelLiters / trip.totalDistanceKm) * 100
             : null;
+        const derivedCost = ledger ? this.tripCostForStages(stages, ledger) : null;
         return {
           ...trip,
+          fuelCost: derivedCost ?? trip.fuelCost,
           legs: stages.length,
           avgConsumptionLPer100km: consumption,
           avgConsumptionKmPerL: toKmPerL(consumption),
@@ -438,7 +521,8 @@ export class TripQueryService {
     if (!detail) return null;
     const stats = this.statsFor(detail.stages, detail.totalDistanceKm, detail.totalFuelLiters);
     const hasRoute = detail.stages.some((stage) => stage.pointCount > 0);
-    return { ...detail, stats, hasRoute };
+    const derivedCost = this.tripCostForStages(detail.stages, this.costLedger());
+    return { ...detail, fuelCost: derivedCost ?? detail.fuelCost, stats, hasRoute };
   }
 
   private statsFor(

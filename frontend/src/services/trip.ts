@@ -10,6 +10,8 @@ import { checkServiceHealth } from "@/services/health";
 import { TRIP_DEFAULT_BASE_URL } from "@/constants/trip";
 import type { MaintenanceChange, MaintenanceList } from "@/lib/car/maintenance";
 import type {
+  FuelEventRecord,
+  FuelPriceRecord,
   TripCoordinates,
   TripDetail,
   TripIngestStatus,
@@ -36,6 +38,32 @@ export const checkTripHealth = checkServiceHealth;
 async function getJson<T>(url: string): Promise<T> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Trip request failed (${response.status})`);
+  return (await response.json()) as T;
+}
+
+async function mutateJson<T>(
+  url: string,
+  method: "POST" | "PATCH" | "DELETE",
+  body?: unknown,
+): Promise<T> {
+  const response = await fetch(url, {
+    method,
+    ...(body !== undefined
+      ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+      : {}),
+  });
+  if (!response.ok) {
+    // Surface the service's own message: it explains *why* a mutation was
+    // refused (not adjacent, first stage, active trip, …), which the UI shows verbatim.
+    let message = `Trip request failed (${response.status})`;
+    try {
+      const parsed = (await response.json()) as { error?: string };
+      if (parsed?.error) message = parsed.error;
+    } catch {
+      // nothing to add
+    }
+    throw new Error(message);
+  }
   return (await response.json()) as T;
 }
 
@@ -78,13 +106,29 @@ export async function fetchTripSeries(
   return getJson<TripSeries>(`${baseUrl}/api/series${windowParams(query)}`);
 }
 
+export interface FetchTripsOptions {
+  limit?: number;
+  offset?: number;
+  roadTripOnly?: boolean;
+  preset?: string;
+  from?: number;
+  to?: number;
+}
+
 export async function fetchTrips(
   baseUrl: string,
-  options: { limit?: number; offset?: number } = {},
+  options: FetchTripsOptions = {},
 ): Promise<TripListBody> {
   const params = new URLSearchParams();
   if (options.limit !== undefined) params.set("limit", String(options.limit));
   if (options.offset !== undefined) params.set("offset", String(options.offset));
+  if (options.roadTripOnly) params.set("roadTripOnly", "1");
+  if (options.from !== undefined && options.to !== undefined) {
+    params.set("from", String(options.from));
+    params.set("to", String(options.to));
+  } else if (options.preset && options.preset !== "all") {
+    params.set("preset", options.preset);
+  }
   const serialised = params.toString();
   return getJson<TripListBody>(`${baseUrl}/api/trips${serialised ? `?${serialised}` : ""}`);
 }
@@ -100,32 +144,26 @@ export async function fetchTripCoordinates(
   return getJson<TripCoordinates>(`${baseUrl}/api/trips/${tripId}/coordinates`);
 }
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    // Surface the service's own message: it explains *why* a merge or split was
-    // refused (not adjacent, first stage, …), which the UI shows verbatim.
-    let message = `Trip request failed (${response.status})`;
-    try {
-      const parsed = (await response.json()) as { error?: string };
-      if (parsed?.error) message = parsed.error;
-    } catch {
-      // nothing to add
-    }
-    throw new Error(message);
-  }
-  return (await response.json()) as T;
+export async function updateTripTitle(
+  baseUrl: string,
+  tripId: number,
+  title: string | null,
+): Promise<TripDetail> {
+  return mutateJson<TripDetail>(`${baseUrl}/api/trips/${tripId}`, "PATCH", { title });
+}
+
+export async function deleteTrip(
+  baseUrl: string,
+  tripId: number,
+): Promise<{ ok: boolean; id: number }> {
+  return mutateJson<{ ok: boolean; id: number }>(`${baseUrl}/api/trips/${tripId}`, "DELETE");
 }
 
 export async function mergeTrips(
   baseUrl: string,
   tripIds: [number, number],
 ): Promise<TripDetail> {
-  return postJson<TripDetail>(`${baseUrl}/api/trips/merge`, { tripIds });
+  return mutateJson<TripDetail>(`${baseUrl}/api/trips/merge`, "POST", { tripIds });
 }
 
 export async function splitTrip(
@@ -133,9 +171,53 @@ export async function splitTrip(
   tripId: number,
   stageId: number,
 ): Promise<{ trip: TripDetail; trips: TripListBody }> {
-  return postJson<{ trip: TripDetail; trips: TripListBody }>(
+  return mutateJson<{ trip: TripDetail; trips: TripListBody }>(
     `${baseUrl}/api/trips/${tripId}/split`,
+    "POST",
     { stageId },
+  );
+}
+
+/* ---------------------------------- fuel ---------------------------------- */
+
+export async function fetchFuelEvents(
+  baseUrl: string,
+  options: { pendingOnly?: boolean; limit?: number } = {},
+): Promise<FuelEventRecord[]> {
+  const params = new URLSearchParams();
+  if (options.pendingOnly) params.set("pending", "1");
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  const serialised = params.toString();
+  const body = await getJson<{ events: FuelEventRecord[] }>(
+    `${baseUrl}/api/fuel/events${serialised ? `?${serialised}` : ""}`,
+  );
+  return Array.isArray(body.events) ? body.events : [];
+}
+
+export async function fetchFuelPrices(baseUrl: string): Promise<FuelPriceRecord[]> {
+  const body = await getJson<{ prices: FuelPriceRecord[] }>(`${baseUrl}/api/fuel/prices`);
+  return Array.isArray(body.prices) ? body.prices : [];
+}
+
+export async function confirmFuelEvent(
+  baseUrl: string,
+  input: { eventId: number; pricePerLiter: number; currency?: string },
+): Promise<{ ok: boolean; price: FuelPriceRecord }> {
+  return mutateJson<{ ok: boolean; price: FuelPriceRecord }>(
+    `${baseUrl}/api/fuel/events`,
+    "POST",
+    input,
+  );
+}
+
+export async function recordManualFuelEvent(
+  baseUrl: string,
+  input: { litersAdded: number; pricePerLiter: number; currency?: string; timestamp?: number },
+): Promise<{ ok: boolean; event: FuelEventRecord; price: FuelPriceRecord }> {
+  return mutateJson<{ ok: boolean; event: FuelEventRecord; price: FuelPriceRecord }>(
+    `${baseUrl}/api/fuel/manual`,
+    "POST",
+    input,
   );
 }
 
@@ -148,12 +230,12 @@ export async function fetchMaintenance(baseUrl: string): Promise<MaintenanceList
 
 /** One change to the list; answers the list as it now stands. A refusal throws the service's message. */
 export async function changeMaintenance(baseUrl: string, change: MaintenanceChange): Promise<MaintenanceList> {
-  return postJson<MaintenanceList>(`${baseUrl}/api/maintenance`, change);
+  return mutateJson<MaintenanceList>(`${baseUrl}/api/maintenance`, "POST", change);
 }
 
 /** Tells the service the car's odometer reading (nothing on the car reports it yet). */
 export async function setOdometer(baseUrl: string, km: number): Promise<MaintenanceList> {
-  return postJson<MaintenanceList>(`${baseUrl}/api/odometer`, { km });
+  return mutateJson<MaintenanceList>(`${baseUrl}/api/odometer`, "POST", { km });
 }
 
 /** SSE subscription to the service's small state frame. */
