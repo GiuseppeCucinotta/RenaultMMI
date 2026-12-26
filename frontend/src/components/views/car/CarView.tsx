@@ -2,12 +2,19 @@ import { useCallback, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 
 import carWireframe from "@/assets/modus_wireframe.png";
-import { useMaintenance } from "@/hooks/useMaintenance";
-import { useVehicle } from "@/hooks/useVehicle";
+import { useMaintenanceContext } from "@/context/maintenance";
+import { getVehicle, shallowEqual, useVehicleSelector } from "@/hooks/useVehicle";
 import { useI18n } from "@/i18n";
 import { overdueCount } from "@/lib/car/maintenance";
 import { activeSection, sectionRail, shownOpen, stageTarget, type StageView } from "@/lib/car/sections";
-import { issueParts, vehicleIssues, vehicleScene } from "@/lib/car/vehicle";
+import {
+  issueParts,
+  PARKED_VEHICLE,
+  vehicleIssues,
+  vehicleProblemSummary,
+  vehicleScene,
+  type VehicleState,
+} from "@/lib/car/vehicle";
 import { cn } from "@/lib/utils";
 
 import { CarRail } from "./CarRail";
@@ -26,6 +33,37 @@ interface Showing {
   view: StageView | null;
 }
 
+interface CarStageSlice {
+  open: VehicleState["open"];
+  lights: VehicleState["lights"];
+  brake: boolean;
+  reverseGear: boolean;
+  steeringAngleDeg: number;
+  moving: boolean;
+}
+
+function selectCarStage(state: VehicleState): CarStageSlice {
+  return {
+    open: state.open,
+    lights: state.lights,
+    brake: state.pedals.brake,
+    reverseGear: state.reverseGear,
+    steeringAngleDeg: state.steeringAngleDeg,
+    moving: state.speedKmh > 0,
+  };
+}
+
+function sameCarStage(a: CarStageSlice, b: CarStageSlice): boolean {
+  return (
+    a.brake === b.brake &&
+    a.reverseGear === b.reverseGear &&
+    a.steeringAngleDeg === b.steeringAngleDeg &&
+    a.moving === b.moving &&
+    shallowEqual(a.open, b.open) &&
+    shallowEqual(a.lights, b.lights)
+  );
+}
+
 /**
  * The Car app: the car's status and the sections on the left, and to their right one stage that
  * the car has to itself, with the active section's panel lying over one half of it.
@@ -39,8 +77,8 @@ interface Showing {
  */
 export function CarView() {
   const { t } = useI18n();
-  const vehicle = useVehicle();
-  const maintenance = useMaintenance();
+  const car = useVehicleSelector(selectCarStage, sameCarStage);
+  const maintenance = useMaintenanceContext();
   const [showing, setShowing] = useState<Showing>({ id: null, view: null });
 
   const section = activeSection(CAR_SECTIONS, showing.id);
@@ -48,14 +86,27 @@ export function CarView() {
   const spec = section?.stage ?? null;
   const Panel = section?.Panel;
 
+  const stageVehicle = useMemo<VehicleState>(
+    () => ({
+      ...PARKED_VEHICLE,
+      open: car.open,
+      lights: car.lights,
+      pedals: { ...PARKED_VEHICLE.pedals, brake: car.brake },
+      reverseGear: car.reverseGear,
+      steeringAngleDeg: car.steeringAngleDeg,
+      speedKmh: car.moving ? 1 : 0,
+    }),
+    [car],
+  );
+
   // A fresh `showing` (any tap on the rail, even on the section already up) is a fresh target, and
   // a fresh target flies the camera: tapping the current section is how a turned car goes back.
   const target = useMemo(() => (spec ? stageTarget(spec, showing.view) : null), [spec, showing]);
   const scene = useMemo(() => {
-    const own = vehicleScene(vehicle);
+    const own = vehicleScene(stageVehicle);
     return { ...own, open: shownOpen(own.open, spec?.open ?? []) };
-  }, [vehicle, spec]);
-  const issues = useMemo(() => vehicleIssues(vehicle), [vehicle]);
+  }, [stageVehicle, spec]);
+  const issues = useMemo(() => vehicleIssues(stageVehicle), [stageVehicle]);
   const problems = useMemo(() => issueParts(issues), [issues]);
 
   const select = useCallback((id: string) => setShowing({ id, view: null }), []);
@@ -66,13 +117,12 @@ export function CarView() {
 
   // What counts: something open while the car moves, and maintenance that is overdue. Counted, shown
   // (red parts on the model, red lines in Maintenance), never listed here.
-  const count = issues.length + overdueCount(maintenance.list);
-  const status =
-    count === 0 ? t("car.status.ok") : count === 1 ? t("car.status.problem") : t("car.status.problems", { count });
+  const summary = vehicleProblemSummary(issues, overdueCount(maintenance.list));
+  const status = t(summary.key, { count: summary.count });
 
   return (
     <div className="flex h-full w-full items-stretch gap-8">
-      <CarRail label={t("car.title")} status={status} alert={count > 0} items={rail} onSelect={select} />
+      <CarRail label={t("car.title")} status={status} alert={summary.hasProblems} items={rail} onSelect={select} />
 
       <div className="relative h-full min-w-0 flex-1">
         <div className={cn("absolute inset-0", !spec && "hidden")} style={STAGE_FADE}>
@@ -80,6 +130,7 @@ export function CarView() {
             target={target}
             scene={scene}
             problems={problems}
+            paused={!spec}
             label={t("car.stageAlt")}
             className="h-full w-full"
             fallback={<img src={carWireframe} alt={t("car.wireframeAlt")} className="h-full w-full object-contain" />}
@@ -97,7 +148,7 @@ export function CarView() {
               !spec ? "inset-x-0" : section.panelSide === "right" ? "right-0 w-1/2" : "left-0 w-1/2",
             )}
           >
-            <Panel vehicle={vehicle} maintenance={maintenance} setView={setView} />
+            <Panel vehicle={getVehicle()} maintenance={maintenance} setView={setView} />
           </motion.div>
         )}
       </div>

@@ -1,8 +1,13 @@
 #pragma once
-#include <linux/can.h>
 
-#define N_FRAMES 4096
+#include "ring_buffer.h"
 
-/* @brief it's the receiver thread main function (reads the frame and put it
- * into the buffer) */
-void *receiver_loop(void *b);
+#define DEFAULT_CAN_IFACE "vcan0"
+
+typedef struct {
+  raw_frames_buffer *ring_buffer;
+  const char *iface;
+} ReceiverConfig;
+
+/* Receiver thread entry point: reads raw CAN frames and pushes to ring_buffer. */
+void *receiver_loop(void *arg);

@@ -3,6 +3,7 @@
  * for the Car → Telemetry thermal & history page.
  */
 import type { VehicleState } from "@/lib/car/vehicle";
+import { clamp, isFiniteReading } from "@/lib/math";
 
 /** Fixed 60-second rolling window sampled at 1 Hz. */
 export const HISTORY_CAPACITY = 60;
@@ -47,12 +48,6 @@ export type BatteryStatus =
   | "charging"
   | "alternatorLow"
   | "overvoltage";
-
-const isFiniteReading = (value: number | null): value is number =>
-  typeof value === "number" && Number.isFinite(value);
-
-const clamp = (value: number, min: number, max: number): number =>
-  Math.min(max, Math.max(min, value));
 
 const fmt = (value: number): string => {
   const rounded = Number(value.toFixed(2));
@@ -198,7 +193,7 @@ export function latestSparklinePoint(
 
   for (let i = slice.length - 1; i >= 0; i--) {
     const raw = slice[i];
-    if (raw === null || !Number.isFinite(raw)) continue;
+    if (!isFiniteReading(raw)) continue;
     const slot = startSlot + i;
     const x = capacity === 1 ? width : (slot / slots) * width;
     const y = sparklineY(raw, height, min, max);

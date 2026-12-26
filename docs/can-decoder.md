@@ -1,26 +1,20 @@
 # CAN decoder
 
-The CAN decoder (`can-decoder/`) is a C application that runs on the Raspberry
-Pi 5 and reads the vehicle CAN bus. It decodes the frames that interest the
-infotainment system and publishes the resulting vehicle state over UDP, so the
-frontend can consume it.
+The CAN decoder (`can-decoder/`) is a C11 daemon that runs on the Raspberry Pi 5
+and reads the Renault Grand Modus vehicle CAN bus. It decodes all 13 messages
+defined in `grand_modus.dbc` into a packed 54-byte binary snapshot
+(`VehiclePayloadV2`) and publishes it over loopback UDP for downstream services
+(`vehicle-service`, `trip-service`, debug probe).
 
-## What it does
-
-The decoder listens on a CAN interface (`vcan0` by default, the virtual CAN
-bus used during development). Every raw frame that matches a known message is
-decoded into a compact `VehiclePayloadState` structure, and a snapshot of that
-structure is sent over UDP to `127.0.0.1:4000` roughly 60 times per second.
-
-It does not control the car. It only observes the bus and relays the state.
+It does not transmit on the bus — it only observes frames and relays state.
 
 ## Architecture
 
-The program is organised as a pipeline of cooperating threads:
+The daemon is organised as a pipeline of cooperating threads:
 
 ```
-CAN bus (vcan0)
-   │  raw frames (struct can_frame)
+CAN bus (vcan0 / can0)
+   │  raw frames (struct can_frame, 200 ms SO_RCVTIMEO)
    ▼
 receiver thread ──► ring buffer (4096 slots) ──► decoder threads (x4)
                                                         │
@@ -28,130 +22,152 @@ receiver thread ──► ring buffer (4096 slots) ──► decoder threads (x4
                                                         ▼
                                              VehicleState (mutex-guarded)
                                                         │
-                                                        │  snapshot every 16666 µs
+                                                        │  snapshot @ 1..60 Hz (default 20 Hz)
                                                         ▼
                                              UDP sender thread ──► 127.0.0.1:4000
 ```
 
-There are three stages, plus one extra thread that owns the UDP socket.
+### 1. Receiver thread (`receiver_can.c`)
 
-### 1. Receiver thread
+Opens a raw `AF_CAN` socket bound to the configured interface (`vcan0` by
+default) with a **200 ms** `SO_RCVTIMEO` receive timeout so an idle bus does not
+spin the CPU, and pushes received `struct can_frame` entries into the ring
+buffer.
 
-`receiver_can.c` opens a raw `AF_CAN` socket bound to `vcan0` and reads
-`struct can_frame`s. Each frame is pushed into a bounded ring buffer.
+### 2. Ring buffer (`ring_buffer.c`)
 
-### 2. Ring buffer
+Implements a fixed-size, thread-safe circular buffer of 4096 raw frames
+(`N_FRAMES`) guarded by a mutex and two condition variables (`not_full`,
+`not_empty`).
 
-`ring_buffer.c` implements a fixed-size, thread-safe buffer of 4096 raw frames
-(`N_FRAMES`). It is protected by a mutex plus two condition variables
-(`not_full`, `not_empty`), so producers wait when the buffer is full and
-consumers wait when it is empty.
+### 3. Decoder threads (`can_decoder.c`)
 
-### 3. Decoder threads
+Four worker threads (`WORKERS = 4`) drain the ring buffer and dispatch each
+frame through `decoder_process_frame()`.
 
-Four identical decoder threads (defined in `main.c` as `WORKERS`) pull frames
-from the ring buffer and dispatch them through `process_can_frame()`.
+The 11-bit dispatch table (`can_table[2048]`) maps every known standard CAN ID
+to its cantools-backed wrapper and exact expected DLC. Non-standard frames
+(extended/RTR/ERR), unknown IDs, and frames with a mismatched DLC are rejected
+without mutating state. Each successful decode updates `global_vehicle.state`
+under `global_vehicle.mutex` and sets the corresponding bit in `valid_mask`.
 
-The dispatch table (`can_table`, sized for the full 11-bit CAN ID range) maps
-each known CAN ID to a wrapper decoder and its expected data length (DLC).
-A frame is decoded only if its ID is registered **and** its DLC matches the
-expected value.
+### 4. UDP sender thread (`udp_sender.c`)
 
-Each wrapper calls the cantools-generated `unpack`/`decode` functions from
-`grand_modus.c` (see below) and writes the extracted values into the global
-`VehicleState` under a mutex. Values that fail the unpack or fall outside the
-physical range are reported to the console and ignored.
+Takes a thread-safe snapshot via `decoder_snapshot()`, increments `frame_seq`
+monotonically, and sends the 54-byte `VehiclePayloadV2` datagram to
+`127.0.0.1:<port>` at the configured publish rate (default **20 Hz**, range
+`1..60 Hz`). When `-v` is enabled, it prints a thread-safe summary line to
+stdout at ~2 Hz.
 
-### 4. Vehicle state
+## The 13 CAN messages
 
-`VehicleState` (`can_decoder.h`) is a global struct that wraps
-`VehiclePayloadState` together with a `pthread_mutex_t`. The decoder threads
-lock it to update fields; the UDP sender locks it to read a snapshot. This is
-the single source of truth shared by all threads.
-
-### 5. UDP sender thread
-
-`udp_sender.c` opens a `SOCK_DGRAM` socket and, every 16666 microseconds
-(`N60_REFRESH_MS`), locks the vehicle state, copies it into a local snapshot
-and sends it to `127.0.0.1:4000`.
-
-The payload is the packed `VehiclePayloadState` struct, which is **21 bytes
-long**. It is declared with `#pragma pack(1)`, so there is no padding between
-fields. The frontend must unpack this byte layout to read the telemetry.
-
-## The CAN messages
-
-The decode/encode layer is generated from `grand_modus.dbc` by
-[cantools](https://cantools.github.io/) version 41.4.1, installed in
-`can-decoder/venv/`. The generated files are `include/grand_modus.h` and
-`src/grand_modus.c` — do not edit them by hand. If the DBC changes, regenerate
-them.
-
-The messages defined in the DBC:
-
-| Message | CAN ID | Length | Decoded fields |
-| --- | --- | --- | --- |
-| ENGINE | 0x181 | 8 | engine RPM, vehicle speed |
-| GEARBOX | 0x215 | 6 | reverse gear |
-| CLIMATE | 0x374 | 3 | rear defroster, air conditioning, fan active |
-| BRAKES | 0x5C5 | 8 | parking brake |
-| LIGHTS_AND_DOORS | 0x60D | 8 | lights, fog lights, turn signals, doors, trunk |
-| SAFETY | 0x651 | 2 | seatbelt |
-
-Note: the SAFETY message (0x651) is present in the DBC and generated code, but
-is **not yet wired into the decoder dispatch table**, so the seatbelt field is
-currently never updated.
-
-The `VehiclePayloadState` struct carries the following fields:
-
-- Engine: `engine_rpm` (uint16), `vehicle_speed` (uint8)
-- Brakes: `parking_brake`
-- Gearbox: `reverse_gear`
-- Climate: `rear_defroster`, `air_conditioning`, `fan_active`
-- Lights: `parking_lights`, `low_beam`, `high_beam`, `turn_signal_left`,
-  `turn_signal_right`, `front_fog_lights`, `rear_fog_light`
-- Doors: `door_driver`, `door_passenger`, `door_rear_left`, `door_rear_right`,
-  `trunk`
-- Safety: `seatbelt`
-
-## Build
-
-The decoder uses a `Makefile` with C11, `-Wall -Wextra` and pthreads. Run it
-from the `can-decoder/` folder:
+The unpack layer (`include/grand_modus.h`, `src/grand_modus.c`) is
+auto-generated from `can-decoder/grand_modus.dbc` via **cantools 41.4.1**
+(`can-decoder/.venv/`). Never hand-edit the generated files — regenerate them
+whenever `grand_modus.dbc` changes:
 
 ```bash
-make           # compile into build/ and produce the can-decoder binary
-make clean     # remove build/ and the binary
+cd can-decoder
+./.venv/bin/cantools generate_c_source grand_modus.dbc
+mv grand_modus.h include/ && mv grand_modus.c src/
 ```
 
-## Run and test
+| Message | CAN ID | DLC | `valid_mask` bit | Decoded signals |
+| --- | --- | --- | --- | --- |
+| `STEERING` | `0x0C2` | 6 | `b0` (`VALID_STEERING`) | `STEERING_ANGLE` (0.1° decideg, clamped `[-7200, 7200]`), `STEERING_VELOCITY` |
+| `ENGINE` | `0x181` | 8 | `b1` (`VALID_ENGINE`) | `ENGINE_RPM` (raw, ×0.125 RPM), `THROTTLE_PEDAL`, `CLUTCH_PEDAL` |
+| `GEARBOX` | `0x215` | 6 | `b2` (`VALID_GEARBOX`) | `REVERSE_GEAR` |
+| `ABS_WHEELS_FRONT` | `0x284` | 8 | `b3` (`VALID_ABS_FRONT`) | `WHEEL_SPEED_FL`, `WHEEL_SPEED_FR` (raw, ×0.005 km/h; `0xFFFF` preserved) |
+| `ABS_WHEELS_REAR` | `0x285` | 8 | `b4` (`VALID_ABS_REAR`) | `WHEEL_SPEED_RL`, `WHEEL_SPEED_RR` (raw, ×0.005 km/h; `0xFFFF` preserved) |
+| `ABS_SPEED_BRAKE` | `0x354` | 8 | `b5` (`VALID_ABS_SPEED_BRAKE`) | `ABS_VEHICLE_SPEED` (raw, ×0.01 km/h; `0xFFFF` preserved), `DISTANCE_PULSES`, `BRAKE_PEDAL` |
+| `CLIMATE` | `0x374` | 3 | `b6` (`VALID_CLIMATE`) | `AIR_CONDITIONING`, `REAR_DEFROSTER`, `FAN_ACTIVE` |
+| `ENGINE_TEMP_FUEL` | `0x551` | 7 | `b7` (`VALID_ENGINE_TEMP_FUEL`) | `COOLANT_TEMP` (°C), `FUEL_CONSUMPTION_CNT` (80 mm³/tick) |
+| `BRAKES` | `0x5C5` | 8 | `b8` (`VALID_BRAKES`) | `ODOMETER_KM` (24-bit), `FUEL_LEVEL_RAW`, `PARKING_BRAKE` |
+| `LIGHTS_AND_DOORS` | `0x60D` | 8 | `b9` (`VALID_LIGHTS_DOORS`) | lights (7 bits), doors & tailgate (5 bits), `OUTSIDE_TEMP` (°C), `ENGINE_RUNNING`, `COOLANT_TEMP_MIRROR` (fallback only when `0x551` has not arrived) |
+| `BATTERY_STATUS` | `0x625` | 6 | `b10` (`VALID_BATTERY`) | `BATTERY_VOLTAGE_RAW` |
+| `DASH_ILLUMINATION` | `0x645` | 5 | `b11` (`VALID_DASH_DIMMER`) | `DASH_DIMMER_LEVEL` |
+| `SAFETY` | `0x651` | 2 | `b12` (`VALID_SAFETY`) | `SEATBELT_UNFASTENED` |
 
-The receiver binds to `vcan0` and exits if the interface is missing. To run
-without a real car, create the virtual interface and replay the bundled
-simulator logs (candump format):
+## Wire format: `VehiclePayloadV2` (54 bytes)
+
+Packed little-endian struct (`#pragma pack(push, 1)`), verified at compile time
+with `_Static_assert(sizeof(VehiclePayloadV2) == 54, ...)` and mirrored
+byte-for-byte in `services/shared/vehicle-types.ts`.
+
+| Offset | Size | Type | Field | Notes |
+| --- | --- | --- | --- | --- |
+| `0..1` | 2 | `uint8[2]` | `magic` | `'R'` (`0x52`), `'M'` (`0x4D`) |
+| `2` | 1 | `uint8` | `version` | `2` |
+| `3` | 1 | `uint8` | `reserved` | `0` |
+| `4..5` | 2 | `uint16` | `valid_mask` | Bits `0..12` (`VALID_STEERING`..`VALID_SAFETY`) |
+| `6..7` | 2 | `int16` | `steering_angle_decideg` | `0.1°`, clamped `[-7200, 7200]` |
+| `8..9` | 2 | `int16` | `steering_velocity` | `raw - 32767`, clamped to `int16` |
+| `10..11` | 2 | `uint16` | `engine_rpm_raw` | Raw `0x181` value (`× 0.125` RPM) |
+| `12` | 1 | `uint8` | `throttle_pedal_raw` | `0..255` |
+| `13` | 1 | `uint8` | `clutch_pedal` | `0` / `1` |
+| `14` | 1 | `uint8` | `reverse_gear` | `0` / `1` |
+| `15..16` | 2 | `uint16` | `wheel_speed_fl_raw` | `× 0.005` km/h (`0xFFFF` = invalid) |
+| `17..18` | 2 | `uint16` | `wheel_speed_fr_raw` | `× 0.005` km/h (`0xFFFF` = invalid) |
+| `19..20` | 2 | `uint16` | `wheel_speed_rl_raw` | `× 0.005` km/h (`0xFFFF` = invalid) |
+| `21..22` | 2 | `uint16` | `wheel_speed_rr_raw` | `× 0.005` km/h (`0xFFFF` = invalid) |
+| `23..24` | 2 | `uint16` | `abs_vehicle_speed_raw` | `× 0.01` km/h (`0xFFFF` = invalid) |
+| `25..26` | 2 | `uint16` | `distance_pulses` | 16-bit rolling counter |
+| `27` | 1 | `uint8` | `brake_pedal` | `0` / `1` |
+| `28` | 1 | `uint8` | `climate_flags` | `b0`=AC, `b1`=rear defroster, `b2`=fan |
+| `29..30` | 2 | `int16` | `coolant_temp_c` | `raw - 40` °C |
+| `31` | 1 | `uint8` | `fuel_consumption_cnt` | 8-bit wrapping counter (`80 mm³`/tick) |
+| `32..35` | 4 | `uint32` | `odometer_km` | 24-bit odometer in km |
+| `36` | 1 | `uint8` | `fuel_level_raw` | `0..255` |
+| `37` | 1 | `uint8` | `parking_brake` | `0` / `1` |
+| `38` | 1 | `uint8` | `lights_flags` | `b0`=pos, `b1`=low, `b2`=high, `b3`=fog F, `b4`=fog R, `b5`=ind L, `b6`=ind R |
+| `39` | 1 | `uint8` | `doors_flags` | `b0`=FL, `b1`=FR, `b2`=RL, `b3`=RR, `b4`=tailgate |
+| `40..41` | 2 | `int16` | `outside_temp_c` | `raw - 40` °C |
+| `42` | 1 | `uint8` | `engine_running` | `0` / `1` |
+| `43` | 1 | `uint8` | `battery_voltage_raw` | `0..255` |
+| `44` | 1 | `uint8` | `dash_dimmer_level` | `0..255` |
+| `45` | 1 | `uint8` | `seatbelt_unfastened` | `0` / `1` |
+| `46..49` | 4 | `uint32` | `frame_seq` | Monotonic UDP packet counter |
+| `50..53` | 4 | `uint32` | `reserved_pad` | `0` |
+
+## Build & unit tests
+
+Run from `can-decoder/` (compiles with `-Wall -Wextra -std=c11 -pthread`):
+
+```bash
+make           # build can-decoder
+make test      # build and run build/test_decoder (wire layout + all 13 CAN IDs)
+make clean     # remove build/ and can-decoder
+```
+
+`test/test_decoder.c` asserts `sizeof(VehiclePayloadV2) == 54`, every field's
+exact byte offset against `services/shared/vehicle-types.ts`, decoding of all 13
+CAN IDs using real frames from `VEHICLE_CAN.md` (including `0xFFFF` sentinels
+and `0x60D` coolant mirror precedence), and rejection of wrong-DLC / unknown /
+extended frames without state corruption.
+
+## CLI options & running
+
+```
+./can-decoder [-i <iface>] [-p <port>] [-r <hz>] [-v] [-h]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-i <iface>` | `vcan0` | SocketCAN interface name (e.g. `can0` on the car, `vcan0` in dev) |
+| `-p <port>` | `4000` | Loopback UDP destination port (`1..65535`) |
+| `-r <hz>` | `20` | UDP publish rate in Hz (`1..60`) |
+| `-v` | off | Print decoded vehicle state summary to stdout (~2 Hz) |
+| `-h` | — | Print usage and exit |
+
+Both `SIGINT` and `SIGTERM` trigger a clean shutdown.
+
+To test against a virtual CAN bus:
 
 ```bash
 sudo ip link add name vcan0 type vcan
 sudo ip link set up vcan0
 
-canplayer -I test/urbano.log        # urban driving simulation
-# or send a single frame by hand:
-cansend vcan0 181#1910000000000000
-
-./can-decoder
+./can-decoder -i vcan0 -p 4000 -r 20 -v
+# in another shell:
+canplayer -I test/urbano.log
 ```
-
-The `test/` folder contains the log generators `modus_sim_city.py` and
-`modus_sim_highway.py`, plus their pre-generated outputs `urbano.log` and
-`autostrada.log`. There are no unit tests.
-
-You can verify the UDP stream with any listener on port 4000, for example the
-frontend debug window (see [Music view](music.md)).
-
-## Current limitations
-
-- Only the first five messages are decoded; SAFETY (0x651) is not routed.
-- The decoder has no command-line options; interface name, port and refresh
-  rate are compile-time constants.
-- The frontend does not yet parse the UDP payload into the main UI. The only
-  consumer today is the debug window.

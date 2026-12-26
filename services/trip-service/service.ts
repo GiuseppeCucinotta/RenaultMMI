@@ -80,6 +80,8 @@ export class TripService extends BaseMediaService<TripState> {
   private maintenanceRevision = 0;
   /** The last odometer reading written down, so a drive stores one row a kilometre, not one a sample. */
   private odometerSeenKm: number | null = null;
+  /** Wall-clock ms when the most recent real telemetry sample arrived (for idle auto-suspend guard). */
+  private lastTelemetryReceivedAt: number | null = null;
   private ingestStatus: TripIngestStatus;
 
   constructor(config: TripConfig, options: TripServiceOptions = {}) {
@@ -161,6 +163,9 @@ export class TripService extends BaseMediaService<TripState> {
     this.settingsClient?.start();
 
     this.telemetry?.onSample((sample) => {
+      if (this.simulator === null) {
+        this.lastTelemetryReceivedAt = this.now().getTime();
+      }
       this.engine.ingestSample(sample);
       this.observeOdometer(sample.odometerKm);
     });
@@ -210,13 +215,25 @@ export class TripService extends BaseMediaService<TripState> {
     this.simulator?.start();
   }
 
+  /** Keep the service awake while real telemetry arrived within this window. */
+  private static readonly TELEMETRY_ACTIVE_WINDOW_MS = 60_000;
+
   /**
-   * Ingestion *is* the work, so a running simulator keeps the service awake even
-   * with no client attached — otherwise a drive would stop being recorded
+   * Ingestion *is* the work, so a running simulator, recent real telemetry
+   * (within the last 60 s), or an open driving stage keeps the service awake
+   * even with no client attached — otherwise a drive would stop being recorded
    * because nobody was looking at the screen.
    */
   protected isBusy(): boolean {
-    return this.simulator !== null;
+    if (this.simulator !== null && !this.simulator.finished) return true;
+    if (this.engine.status().activeStageId !== null) return true;
+    if (
+      this.lastTelemetryReceivedAt !== null &&
+      this.now().getTime() - this.lastTelemetryReceivedAt < TripService.TELEMETRY_ACTIVE_WINDOW_MS
+    ) {
+      return true;
+    }
+    return false;
   }
 
   protected healthDetails(): Record<string, unknown> {
@@ -312,7 +329,7 @@ export class TripService extends BaseMediaService<TripState> {
     }
   }
 
-  /** Attaches the development drive; the only path that fabricates telemetry. */
+  /** Attaches the development drive; `onStart()` wires listeners and starts it once after recovery. */
   private attachSimulator(): void {
     const simulator =
       this.serviceOptions.simulatorFactory?.() ??
@@ -321,13 +338,7 @@ export class TripService extends BaseMediaService<TripState> {
       this.logger.log("no development simulator configured");
       return;
     }
-    simulator.onSample((sample) => {
-      this.engine.ingestSample(sample);
-      this.observeOdometer(sample.odometerKm);
-    });
-    simulator.onLocationSample((sample) => this.engine.ingestLocation(sample));
     const sources = createSimulatedSources(simulator);
-    simulator.start();
     this.simulator = simulator;
     this.telemetry = sources.telemetry;
     this.location = sources.location;

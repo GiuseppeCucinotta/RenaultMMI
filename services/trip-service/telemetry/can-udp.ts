@@ -1,17 +1,21 @@
 /**
  * CAN UDP telemetry adapter for the Renault Grand Modus Phase 2 (`x77Ph2`).
  *
- * Translates decoded CAN signals (documented in `VEHICLE_CAN.md` and defined in
- * `can-decoder/grand_modus.dbc`) arriving over loopback UDP into the trip
- * engine's {@link VehicleSample} contract behind {@link TelemetrySource}.
+ * Translates binary `VehiclePayloadV2` datagrams (produced by `can-decoder`,
+ * defined in `services/shared/vehicle-types.ts`) arriving over loopback UDP
+ * into the trip engine's {@link VehicleSample} contract behind
+ * {@link TelemetrySource}.
  *
  * Key vehicle-specific details handled here so `TripEngine` never has to know
  * about CAN framing:
  *  - `0x354` `ABS_VEHICLE_SPEED` briefly emits `0xFFFF` (`655.35 km/h`) during
  *    engine cranking / ABS initialisation — filtered out by holding the last
- *    valid speed (`0` before any valid speed).
+ *    valid speed, decaying to `0` when the engine is off or no valid speed
+ *    arrives for `speedStaleMs` (default 2000 ms).
  *  - `0x551` `FUEL_CONSUMPTION_CNT` is an 8-bit wrapping counter where each
- *    tick represents `80 mm³` (`0.00008 L`) of injected fuel.
+ *    tick represents `80 mm³` (`0.00008 L`) of injected fuel — evaluated over a
+ *    bounded sliding window (`fuelWindowMs = 1500` ms) to avoid 60 Hz pulse
+ *    spikes.
  *  - `0x5C5` `ODOMETER_KM` is the 24-bit cumulative vehicle odometer (km) and
  *    `FUEL_LEVEL_RAW` is the raw tank level (`29..30` observed at ~half tank +
  *    reserve on the ~50 L tank).
@@ -21,30 +25,37 @@
 import dgram from "node:dgram";
 
 import { createLogger, errorMessage, type Logger } from "../../shared/logger.js";
+import {
+  ABS_SPEED_INVALID_RAW,
+  CAN_FUEL_TICK_LITERS,
+  DEFAULT_CAN_UDP_PORT,
+  DEFAULT_TANK_LITERS,
+  FUEL_LEVEL_RAW_FULL,
+  VALID_ABS_SPEED_BRAKE,
+  VALID_BRAKES,
+  VALID_ENGINE,
+  VALID_ENGINE_TEMP_FUEL,
+  VALID_LIGHTS_DOORS,
+  decodeVehiclePayloadV2,
+  type VehiclePayloadV2,
+} from "../../shared/vehicle-types.js";
 import type { SampleListener, TelemetrySource } from "../ports.js";
 import type { VehicleSample } from "../types.js";
 
-/* -------------------------------------------------------------------------- */
-/* Constants (aligned with VEHICLE_CAN.md)                                    */
-/* -------------------------------------------------------------------------- */
+export {
+  ABS_SPEED_INVALID_RAW,
+  CAN_FUEL_TICK_LITERS,
+  DEFAULT_CAN_UDP_PORT,
+  DEFAULT_TANK_LITERS,
+  FUEL_LEVEL_RAW_FULL,
+};
 
-/** Litres per tick of `0x551` `FUEL_CONSUMPTION_CNT` (`80 mm³` = `0.00008 L`). */
-export const CAN_FUEL_TICK_LITERS = 0.00008;
+export const DEFAULT_FUEL_WINDOW_MS = 1500;
+export const DEFAULT_MIN_FUEL_WINDOW_MS = 250;
+export const DEFAULT_SPEED_STALE_MS = 2000;
+export const DEFAULT_UDP_EMIT_INTERVAL_MS = 1000;
 
-/** Sentinel value on `0x354` `ABS_VEHICLE_SPEED` during cranking / ABS init. */
-export const ABS_SPEED_INVALID_RAW = 0xffff;
-
-/** Nominal fuel tank capacity of the Renault Grand Modus, in litres. */
-export const DEFAULT_TANK_LITERS = 50;
-
-/**
- * Default calibration for `0x5C5` `FUEL_LEVEL_RAW` corresponding to a full
- * tank (`29..30` observed around half tank + reserve on the ~50 L tank).
- */
-export const FUEL_LEVEL_RAW_FULL = 56;
-
-/** Default loopback UDP port matching `can-decoder/`'s UDP sender. */
-export const DEFAULT_CAN_UDP_PORT = 4000;
+const MAX_FUEL_WINDOW_ENTRIES = 1000;
 
 /* -------------------------------------------------------------------------- */
 /* Pure CAN signal decoders                                                   */
@@ -52,10 +63,6 @@ export const DEFAULT_CAN_UDP_PORT = 4000;
 
 function isValidByte(value: number): boolean {
   return Number.isFinite(value) && value >= 0 && value <= 0xff;
-}
-
-function isValidUint16(value: number): boolean {
-  return Number.isFinite(value) && value >= 0 && value <= 0xffff;
 }
 
 /**
@@ -121,117 +128,17 @@ export function estimateTankLiters(
 }
 
 /* -------------------------------------------------------------------------- */
-/* UDP packet representation & parser                                         */
+/* Binary UDP packet parser                                                   */
 /* -------------------------------------------------------------------------- */
 
-/** Decoded CAN signals delivered by the C daemon / UDP bridge. */
-export interface CanVehicleFrame {
-  /** `0x5C5` `ODOMETER_KM` (24-bit cumulative km). */
-  odometerKm: number | null;
-  /** `0x354` `ABS_VEHICLE_SPEED` raw (`0..0xFFFF`; `0xFFFF` = invalid). */
-  absSpeedRaw: number | null;
-  /** `0x551` `FUEL_CONSUMPTION_CNT` raw (`0..255` wrapping counter). */
-  fuelCounterRaw: number | null;
-  /** `0x5C5` `FUEL_LEVEL_RAW` (`0..255`). */
-  fuelLevelRaw?: number | null;
-  /** `0x60D` `ENGINE_RUNNING` flag. */
-  engineRunning: boolean;
-  /** `0x181` `ENGINE_RPM`. */
-  rpm?: number | null;
-  /** `0x354` `DISTANCE_PULSES` (`0..65535` rolling distance counter). */
-  distancePulses?: number | null;
-}
-
-function parseRequiredNumberOrNull(
-  obj: Record<string, unknown>,
-  key: string,
-  validate: (n: number) => boolean,
-): { ok: true; value: number | null } | { ok: false } {
-  if (!(key in obj)) return { ok: false };
-  const raw = obj[key];
-  if (raw === null) return { ok: true, value: null };
-  if (typeof raw !== "number" || !validate(raw)) return { ok: false };
-  return { ok: true, value: raw };
-}
-
-function parseOptionalNumberOrNull(
-  obj: Record<string, unknown>,
-  key: string,
-  validate: (n: number) => boolean,
-): { ok: true; value: number | null } | { ok: false } {
-  if (!(key in obj) || obj[key] === undefined || obj[key] === null) {
-    return { ok: true, value: null };
-  }
-  const raw = obj[key];
-  if (typeof raw !== "number" || !validate(raw)) return { ok: false };
-  return { ok: true, value: raw };
-}
-
 /**
- * Parses a UTF-8 JSON UDP datagram into a validated {@link CanVehicleFrame}.
- *
- * Expected shape:
- * `{ odometerKm, absSpeedRaw, fuelCounterRaw, fuelLevelRaw?, engineRunning, rpm?, distancePulses? }`
- *
- * Any malformed UTF-8, invalid JSON, missing required field, wrong type, or
- * out-of-range value returns `null` without throwing.
+ * Decodes a 54-byte binary `VehiclePayloadV2` UDP datagram produced by
+ * `can-decoder`. Non-conforming datagrams (wrong length, bad magic, wrong
+ * version) return `null` without throwing.
  */
-export function parseCanUdpPacket(buf: Buffer): CanVehicleFrame | null {
-  if (!Buffer.isBuffer(buf) || buf.length === 0) return null;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(buf.toString("utf8"));
-  } catch {
-    return null;
-  }
-
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return null;
-  }
-
-  const obj = parsed as Record<string, unknown>;
-  if (typeof obj.engineRunning !== "boolean") return null;
-
-  const odometer = parseRequiredNumberOrNull(
-    obj,
-    "odometerKm",
-    (n) => Number.isFinite(n) && n >= 0,
-  );
-  if (!odometer.ok) return null;
-
-  const absSpeed = parseRequiredNumberOrNull(obj, "absSpeedRaw", isValidUint16);
-  if (!absSpeed.ok) return null;
-
-  const fuelCounter = parseRequiredNumberOrNull(obj, "fuelCounterRaw", isValidByte);
-  if (!fuelCounter.ok) return null;
-
-  const fuelLevel = parseOptionalNumberOrNull(obj, "fuelLevelRaw", isValidByte);
-  if (!fuelLevel.ok) return null;
-
-  const rpm = parseOptionalNumberOrNull(
-    obj,
-    "rpm",
-    (n) => Number.isFinite(n) && n >= 0,
-  );
-  if (!rpm.ok) return null;
-
-  const distancePulses = parseOptionalNumberOrNull(
-    obj,
-    "distancePulses",
-    isValidUint16,
-  );
-  if (!distancePulses.ok) return null;
-
-  return {
-    odometerKm: odometer.value,
-    absSpeedRaw: absSpeed.value,
-    fuelCounterRaw: fuelCounter.value,
-    fuelLevelRaw: fuelLevel.value,
-    engineRunning: obj.engineRunning,
-    rpm: rpm.value,
-    distancePulses: distancePulses.value,
-  };
+export function parseCanUdpPacket(buf: Buffer | Uint8Array): VehiclePayloadV2 | null {
+  if (!buf || buf.byteLength === 0) return null;
+  return decodeVehiclePayloadV2(buf);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -243,30 +150,55 @@ export interface CanAccumulatorOptions {
   tankCapacityLiters?: number;
   /** `FUEL_LEVEL_RAW` reading representing a full tank. Default: `56`. */
   fuelLevelRawFull?: number;
+  /** Sliding window duration in ms for instantaneous fuel flow. Default: `1500`. */
+  fuelWindowMs?: number;
+  /** Minimum elapsed ms in the sliding window before reporting `fuelFlowLph`. Default: `250`. */
+  minFuelWindowMs?: number;
+  /** Decay held ABS speed to 0 after this many ms without a valid speed. Default: `2000`. */
+  speedStaleMs?: number;
+  /** Minimum interval in ms between emitted samples (`0` = emit every frame). Default: `0`. */
+  minEmitIntervalMs?: number;
+}
+
+interface FuelWindowPoint {
+  t: number;
+  liters: number;
 }
 
 /**
- * Pure stateful converter turning a timestamped stream of {@link CanVehicleFrame}s
- * into {@link VehicleSample}s for `TripEngine`.
+ * Pure stateful converter turning a timestamped stream of binary-decoded
+ * {@link VehiclePayloadV2} frames into {@link VehicleSample}s for `TripEngine`.
  *
  * Maintains only what the bus itself leaves implicit:
- *  - The last valid ABS speed so `0xFFFF` cranking spikes never pollute speed.
- *  - The previous `FUEL_CONSUMPTION_CNT` byte and timestamp so 8-bit wraparound
- *    yields accurate incremental litres and instantaneous flow (`fuelFlowLph`).
+ *  - The last valid ABS speed (with stale decay) so `0xFFFF` cranking spikes
+ *    never pollute speed.
+ *  - The previous `FUEL_CONSUMPTION_CNT` byte and a bounded sliding window so
+ *    8-bit wraparound yields accurate incremental litres and smooth
+ *    instantaneous flow (`fuelFlowLph`) even at 60 Hz.
  */
 export class CanSampleAccumulator {
   private readonly tankCapacityLiters: number;
   private readonly fuelLevelRawFull: number;
+  private readonly fuelWindowMs: number;
+  private readonly minFuelWindowMs: number;
+  private readonly speedStaleMs: number;
+  private readonly minEmitIntervalMs: number;
 
   private lastTimestampMs: number | null = null;
+  private lastEmitMs: number | null = null;
   private lastValidSpeedKmh: number | null = null;
+  private lastValidSpeedAt: number | null = null;
   private prevFuelCounterRaw: number | null = null;
-  private prevFuelTimestampMs: number | null = null;
   private burnedLiters = 0;
+  private fuelWindow: FuelWindowPoint[] = [];
 
   constructor(options: CanAccumulatorOptions = {}) {
     this.tankCapacityLiters = options.tankCapacityLiters ?? DEFAULT_TANK_LITERS;
     this.fuelLevelRawFull = options.fuelLevelRawFull ?? FUEL_LEVEL_RAW_FULL;
+    this.fuelWindowMs = options.fuelWindowMs ?? DEFAULT_FUEL_WINDOW_MS;
+    this.minFuelWindowMs = options.minFuelWindowMs ?? DEFAULT_MIN_FUEL_WINDOW_MS;
+    this.speedStaleMs = options.speedStaleMs ?? DEFAULT_SPEED_STALE_MS;
+    this.minEmitIntervalMs = options.minEmitIntervalMs ?? 0;
   }
 
   /** Cumulative litres integrated from `FUEL_CONSUMPTION_CNT` since creation/reset. */
@@ -277,67 +209,116 @@ export class CanSampleAccumulator {
   /** Clears all stateful tracking (e.g., on source stop/restart). */
   reset(): void {
     this.lastTimestampMs = null;
+    this.lastEmitMs = null;
     this.lastValidSpeedKmh = null;
+    this.lastValidSpeedAt = null;
     this.prevFuelCounterRaw = null;
-    this.prevFuelTimestampMs = null;
     this.burnedLiters = 0;
+    this.fuelWindow = [];
   }
 
   /**
-   * Consumes one decoded CAN frame at `timestampMs` (epoch ms) and returns the
-   * resulting {@link VehicleSample}, or `null` if the timestamp is invalid or
-   * moves backwards.
+   * Consumes one decoded `VehiclePayloadV2` frame at `timestampMs` (epoch ms)
+   * and returns the resulting {@link VehicleSample}, or `null` if the
+   * timestamp is invalid / moves backwards, or is throttled by
+   * `minEmitIntervalMs`.
    */
-  push(frame: CanVehicleFrame, timestampMs: number): VehicleSample | null {
+  push(frame: VehiclePayloadV2, timestampMs: number): VehicleSample | null {
     if (!Number.isFinite(timestampMs)) return null;
     if (this.lastTimestampMs !== null && timestampMs < this.lastTimestampMs) {
       return null;
     }
     this.lastTimestampMs = timestampMs;
 
-    // Filter `0xFFFF` ABS cranking spikes by holding the last valid speed (or 0).
-    if (frame.absSpeedRaw !== null) {
-      const decodedSpeed = decodeAbsSpeedKmh(frame.absSpeedRaw);
+    const mask = frame.validMask;
+    const has = (bit: number): boolean => (mask & bit) !== 0;
+
+    const hasLightsDoors = has(VALID_LIGHTS_DOORS);
+    const ignition = hasLightsDoors ? frame.engineRunning : false;
+    const engineKnownOff = hasLightsDoors && !frame.engineRunning;
+
+    // Filter `0xFFFF` ABS cranking spikes by holding the last valid speed,
+    // decaying to 0 if the engine is known off or the speed is stale.
+    let gotValidSpeed = false;
+    if (has(VALID_ABS_SPEED_BRAKE)) {
+      const decodedSpeed = decodeAbsSpeedKmh(frame.absVehicleSpeedRaw);
       if (decodedSpeed !== null) {
         this.lastValidSpeedKmh = decodedSpeed;
+        this.lastValidSpeedAt = timestampMs;
+        gotValidSpeed = true;
+      }
+    }
+    if (!gotValidSpeed) {
+      if (
+        engineKnownOff ||
+        this.lastValidSpeedAt === null ||
+        timestampMs - this.lastValidSpeedAt >= this.speedStaleMs
+      ) {
+        this.lastValidSpeedKmh = null;
+        this.lastValidSpeedAt = null;
       }
     }
     const speedKmh = this.lastValidSpeedKmh ?? 0;
 
-    // Track 8-bit wrapping fuel counter → incremental burn + instantaneous L/h.
+    // Track 8-bit wrapping fuel counter → incremental burn + sliding-window L/h.
     let fuelFlowLph: number | null = null;
-    if (frame.fuelCounterRaw !== null && isValidByte(frame.fuelCounterRaw)) {
-      const currentRaw = Math.trunc(frame.fuelCounterRaw);
-      if (this.prevFuelCounterRaw !== null && this.prevFuelTimestampMs !== null) {
-        const dtMs = timestampMs - this.prevFuelTimestampMs;
-        const deltaLiters = fuelCounterDeltaLiters(this.prevFuelCounterRaw, currentRaw);
-        this.burnedLiters += deltaLiters;
-        if (dtMs > 0) {
-          const dtHours = dtMs / 3_600_000;
-          fuelFlowLph = deltaLiters / dtHours;
-        }
+    if (has(VALID_ENGINE_TEMP_FUEL) && isValidByte(frame.fuelConsumptionCnt)) {
+      const currentRaw = Math.trunc(frame.fuelConsumptionCnt);
+      if (this.prevFuelCounterRaw !== null) {
+        this.burnedLiters += fuelCounterDeltaLiters(this.prevFuelCounterRaw, currentRaw);
       }
       this.prevFuelCounterRaw = currentRaw;
-      this.prevFuelTimestampMs = timestampMs;
+
+      if (engineKnownOff) {
+        this.fuelWindow = [{ t: timestampMs, liters: this.burnedLiters }];
+        fuelFlowLph = 0;
+      } else {
+        const lastPoint = this.fuelWindow[this.fuelWindow.length - 1];
+        if (lastPoint && lastPoint.t === timestampMs) {
+          lastPoint.liters = this.burnedLiters;
+        } else {
+          this.fuelWindow.push({ t: timestampMs, liters: this.burnedLiters });
+        }
+
+        const cutoff = timestampMs - this.fuelWindowMs;
+        while (this.fuelWindow.length > 2 && this.fuelWindow[1].t <= cutoff) {
+          this.fuelWindow.shift();
+        }
+        if (this.fuelWindow.length > MAX_FUEL_WINDOW_ENTRIES) {
+          this.fuelWindow.splice(0, this.fuelWindow.length - MAX_FUEL_WINDOW_ENTRIES);
+        }
+
+        const oldest = this.fuelWindow[0];
+        const latest = this.fuelWindow[this.fuelWindow.length - 1];
+        const dtMs = latest.t - oldest.t;
+        if (dtMs >= this.minFuelWindowMs) {
+          fuelFlowLph = (latest.liters - oldest.liters) / (dtMs / 3_600_000);
+        }
+      }
     }
 
+    if (
+      this.minEmitIntervalMs > 0 &&
+      this.lastEmitMs !== null &&
+      timestampMs - this.lastEmitMs < this.minEmitIntervalMs
+    ) {
+      return null;
+    }
+    this.lastEmitMs = timestampMs;
+
+    const hasBrakes = has(VALID_BRAKES);
     const odometerKm =
-      frame.odometerKm !== null && Number.isFinite(frame.odometerKm) && frame.odometerKm >= 0
+      hasBrakes && Number.isFinite(frame.odometerKm) && frame.odometerKm >= 0
         ? frame.odometerKm
         : null;
 
-    const fuelLevelLiters = estimateTankLiters(
-      frame.fuelLevelRaw ?? null,
-      this.tankCapacityLiters,
-      this.fuelLevelRawFull,
-    );
+    const fuelLevelLiters = hasBrakes
+      ? estimateTankLiters(frame.fuelLevelRaw, this.tankCapacityLiters, this.fuelLevelRawFull)
+      : null;
 
     const engineRpm =
-      frame.rpm !== undefined &&
-      frame.rpm !== null &&
-      Number.isFinite(frame.rpm) &&
-      frame.rpm >= 0
-        ? frame.rpm
+      has(VALID_ENGINE) && Number.isFinite(frame.engineRpmRaw) && frame.engineRpmRaw >= 0
+        ? Math.round(frame.engineRpmRaw * 0.125)
         : null;
 
     return {
@@ -346,7 +327,7 @@ export class CanSampleAccumulator {
       speedKmh,
       fuelLevelLiters,
       fuelFlowLph,
-      ignition: frame.engineRunning,
+      ignition,
       engineRpm,
     };
   }
@@ -368,8 +349,8 @@ export interface CanUdpTelemetryOptions extends CanAccumulatorOptions {
 }
 
 /**
- * {@link TelemetrySource} reading CAN vehicle frames from a loopback UDPv4
- * socket (`127.0.0.1:<port>`).
+ * {@link TelemetrySource} reading binary `VehiclePayloadV2` frames from a
+ * loopback UDPv4 socket (`127.0.0.1:<port>`).
  *
  * The socket is `unref()`'d so it never keeps the Node event loop alive on
  * shutdown, and `stop()` is safe to call repeatedly.
@@ -395,6 +376,10 @@ export class CanUdpTelemetrySource implements TelemetrySource {
     this.accumulator = new CanSampleAccumulator({
       tankCapacityLiters: options.tankCapacityLiters,
       fuelLevelRawFull: options.fuelLevelRawFull,
+      fuelWindowMs: options.fuelWindowMs,
+      minFuelWindowMs: options.minFuelWindowMs,
+      speedStaleMs: options.speedStaleMs,
+      minEmitIntervalMs: options.minEmitIntervalMs ?? DEFAULT_UDP_EMIT_INTERVAL_MS,
     });
   }
 
@@ -447,7 +432,7 @@ export class CanUdpTelemetrySource implements TelemetrySource {
   start(): void {
     if (this.socket) return;
 
-    const sock = dgram.createSocket("udp4");
+    const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
     this.socket = sock;
     this.boundPort = null;
 

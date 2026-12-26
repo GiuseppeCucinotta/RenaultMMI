@@ -7,12 +7,21 @@ import carWireframe from "@/assets/modus_wireframe.png";
 import { Card, CardContent } from "@/components/ui/card";
 import { CarStage } from "@/components/views/car/CarStage";
 import { useBluetoothContext } from "@/context/bluetooth";
-import { useMaintenance } from "@/hooks/useMaintenance";
-import { useVehicle } from "@/hooks/useVehicle";
+import { useMaintenanceContext } from "@/context/maintenance";
+import { shallowEqual, useVehicleSelector } from "@/hooks/useVehicle";
 import { useI18n } from "@/i18n";
 import { overdueCount } from "@/lib/car/maintenance";
 import type { StageTarget } from "@/lib/car/sections";
-import { fuelLevelPercent, issueParts, NO_READING, vehicleIssues, vehicleScene } from "@/lib/car/vehicle";
+import {
+  fuelLevelPercent,
+  issueParts,
+  NO_READING,
+  PARKED_VEHICLE,
+  vehicleIssues,
+  vehicleProblemSummary,
+  vehicleScene,
+  type VehicleState,
+} from "@/lib/car/vehicle";
 import { cn } from "@/lib/utils";
 
 export interface CarStatusProps {
@@ -25,6 +34,40 @@ export interface CarStatusProps {
 
 /** Placeholder average consumption until trip-service connects to the live CAN fuel counter. */
 const PLACEHOLDER_CONSUMPTION = 4.1;
+
+interface HomeCarSlice {
+  open: VehicleState["open"];
+  lights: VehicleState["lights"];
+  brake: boolean;
+  reverseGear: boolean;
+  steeringAngleDeg: number;
+  moving: boolean;
+  fuelLevelRaw: number | null;
+}
+
+function selectHomeCar(state: VehicleState): HomeCarSlice {
+  return {
+    open: state.open,
+    lights: state.lights,
+    brake: state.pedals.brake,
+    reverseGear: state.reverseGear,
+    steeringAngleDeg: state.steeringAngleDeg,
+    moving: state.speedKmh > 0,
+    fuelLevelRaw: state.fuelLevelRaw,
+  };
+}
+
+function sameHomeCar(a: HomeCarSlice, b: HomeCarSlice): boolean {
+  return (
+    a.brake === b.brake &&
+    a.reverseGear === b.reverseGear &&
+    a.steeringAngleDeg === b.steeringAngleDeg &&
+    a.moving === b.moving &&
+    a.fuelLevelRaw === b.fuelLevelRaw &&
+    shallowEqual(a.open, b.open) &&
+    shallowEqual(a.lights, b.lights)
+  );
+}
 
 /**
  * Framed for the Home Car card (~511 × 400 px): the Grand Modus enters from the right beside the
@@ -45,24 +88,31 @@ export function CarStatus({
 }: CarStatusProps) {
   const reduceMotion = useReducedMotion();
   const { t } = useI18n();
-  const vehicle = useVehicle();
-  const maintenance = useMaintenance();
+  const car = useVehicleSelector(selectHomeCar, sameHomeCar);
+  const maintenance = useMaintenanceContext();
   const { mode, state: bluetooth } = useBluetoothContext();
 
-  const scene = useMemo(() => vehicleScene(vehicle), [vehicle]);
-  const issues = useMemo(() => vehicleIssues(vehicle), [vehicle]);
+  const stageVehicle = useMemo<VehicleState>(
+    () => ({
+      ...PARKED_VEHICLE,
+      open: car.open,
+      lights: car.lights,
+      pedals: { ...PARKED_VEHICLE.pedals, brake: car.brake },
+      reverseGear: car.reverseGear,
+      steeringAngleDeg: car.steeringAngleDeg,
+      speedKmh: car.moving ? 1 : 0,
+      fuelLevelRaw: car.fuelLevelRaw,
+    }),
+    [car],
+  );
+  const scene = useMemo(() => vehicleScene(stageVehicle), [stageVehicle]);
+  const issues = useMemo(() => vehicleIssues(stageVehicle), [stageVehicle]);
   const problems = useMemo(() => issueParts(issues), [issues]);
 
-  const fuelPct = fuelLevel !== undefined ? fuelLevel : fuelLevelPercent(vehicle.fuelLevelRaw);
-  const problemCount = issues.length + overdueCount(maintenance.list);
-  const hasProblems = vehicleStatus === undefined && problemCount > 0;
-  const status =
-    vehicleStatus ??
-    (problemCount === 0
-      ? t("car.status.ok")
-      : problemCount === 1
-        ? t("car.status.problem")
-        : t("car.status.problems", { count: problemCount }));
+  const fuelPct = fuelLevel !== undefined ? fuelLevel : fuelLevelPercent(car.fuelLevelRaw);
+  const summary = vehicleProblemSummary(issues, overdueCount(maintenance.list));
+  const hasProblems = vehicleStatus === undefined && summary.hasProblems;
+  const status = vehicleStatus ?? t(summary.key, { count: summary.count });
 
   // Only a real, connected primary phone shows here, never the browser mock.
   const phone =

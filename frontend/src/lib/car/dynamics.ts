@@ -109,6 +109,19 @@ export type WheelId = (typeof WHEEL_IDS)[number];
 export const WHEEL_SLIP_THRESHOLD_KMH = 3.0;
 /** Spread (km/h) above which the UI surfaces the live differential badge. */
 export const WHEEL_DIFF_BADGE_THRESHOLD_KMH = 0.5;
+/** Per-wheel deviation from the 4-wheel average (km/h) above which a wheel is flagged as slipping. */
+export const WHEEL_SLIP_DELTA_KMH = 1.2;
+/** Per-wheel deviation from the 4-wheel average (km/h) above which faster/slower tone & delta show. */
+export const WHEEL_DIFF_DELTA_KMH = 0.4;
+
+export type WheelTone = "unavailable" | "normal" | "faster" | "slower" | "slip";
+
+export interface WheelClassification {
+  readonly speed: number | null;
+  readonly delta: number;
+  readonly tone: WheelTone;
+  readonly showDelta: boolean;
+}
 
 export interface WheelSpeedAnalysisUnavailable {
   available: false;
@@ -189,5 +202,28 @@ export function analyzeWheelSpeeds(wheels: WheelSpeeds | null): WheelSpeedAnalys
       rl: speeds.rl - avg,
       rr: speeds.rr - avg,
     },
+  };
+}
+
+/** Classifies a single wheel's speed, deviation from the 4-wheel mean, and visual tone. */
+export function classifyWheel(analysis: WheelSpeedAnalysis, id: WheelId): WheelClassification {
+  if (!analysis.available) {
+    return { speed: null, delta: 0, tone: "unavailable", showDelta: false };
+  }
+  const speed = analysis.speeds[id];
+  const delta = analysis.deltas[id];
+  let tone: WheelTone = "normal";
+  if (analysis.slipDetected && Math.abs(delta) >= WHEEL_SLIP_DELTA_KMH) {
+    tone = "slip";
+  } else if (delta >= WHEEL_DIFF_DELTA_KMH) {
+    tone = "faster";
+  } else if (delta <= -WHEEL_DIFF_DELTA_KMH) {
+    tone = "slower";
+  }
+  return {
+    speed,
+    delta,
+    tone,
+    showDelta: Math.abs(delta) >= WHEEL_DIFF_DELTA_KMH,
   };
 }

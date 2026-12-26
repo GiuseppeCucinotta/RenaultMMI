@@ -82,6 +82,32 @@
     }
   }
 
+  /* Compositor-only keyframes for ElectricalLoadsPage eco bar. */
+  --animate-eco-sheen: eco-sheen 2.2s ease-in-out infinite;
+
+  @keyframes eco-sheen {
+    from {
+      transform: translateX(-120%);
+    }
+    to {
+      transform: translateX(260%);
+    }
+  }
+
+  --animate-eco-tip-pulse: eco-tip-pulse 1.8s ease-in-out infinite;
+
+  @keyframes eco-tip-pulse {
+    0%,
+    100% {
+      opacity: 0.65;
+      transform: translate(-50%, -50%) scale(0.85);
+    }
+    50% {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1.08);
+    }
+  }
+
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);

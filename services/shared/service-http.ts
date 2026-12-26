@@ -721,14 +721,28 @@ export abstract class BaseMediaService<TState> {
       this.logger.error("uncaught exception (ignored):", error.stack ?? error.message);
     });
 
-    const shutdown = (signal: NodeJS.Signals): void => {
-      this.logger.log(`${signal} received — shutting down`);
+    let shuttingDown = false;
+    const shutdown = (reason: string): void => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      this.logger.log(`${reason} — shutting down`);
       const force = setTimeout(() => process.exit(1), SHUTDOWN_GRACE_MS);
       force.unref();
       void this.stop().finally(() => process.exit(0));
     };
-    process.once("SIGTERM", () => shutdown("SIGTERM"));
-    process.once("SIGINT", () => shutdown("SIGINT"));
+    process.once("SIGTERM", () => shutdown("SIGTERM received"));
+    process.once("SIGINT", () => shutdown("SIGINT received"));
+
+    // When spawned by Electron with a piped stdin, the OS closes the pipe as
+    // soon as the parent process exits or crashes, preventing orphaned services.
+    if (process.env.SERVICE_PARENT_WATCH === "1") {
+      process.stdin.resume();
+      process.stdin.once("end", () => shutdown("parent process exited"));
+      process.stdin.once("close", () => shutdown("parent process closed"));
+      if (typeof (process.stdin as NodeJS.ReadStream & { unref?: () => void }).unref === "function") {
+        (process.stdin as NodeJS.ReadStream & { unref?: () => void }).unref?.();
+      }
+    }
   }
 }
 

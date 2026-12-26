@@ -5,7 +5,7 @@ import { summarizeFrames } from "@/lib/wireframe/benchmark";
 import { lerpPose, orbitPose, PRESETS, type CameraPose } from "@/lib/wireframe/camera";
 import { easeInOutCubic, openingAngle, stepOpening, type OpeningState } from "@/lib/wireframe/openings";
 import { bloomScale, DEFAULT_STYLE, gridSetVisible, lineLook, parseLineRole, RENDER_STYLES, roleStyle, solidLook, SOLID_LOOKS } from "@/lib/wireframe/style";
-import { detailLevel, detailLinesAt, gridAt, QUALITY, QUALITY_TIERS, type QualityTier } from "@/lib/wireframe/quality";
+import { bloomMsaaSamples, detailLevel, detailLinesAt, gridAt, QUALITY, QUALITY_TIERS, resolveCarQuality, type QualityTier } from "@/lib/wireframe/quality";
 import {
   BAND_COLOR, clampLevel, clampSteer, isIdle, lampColor, lineShow, MAX_STEER_RAD, showsThrough, surfaceShow, TONE_COLOR, toScreen, type PartShow,
 } from "@/lib/wireframe/state";
@@ -231,5 +231,24 @@ describe("quality and level of detail", () => {
   test("the sensor-band line set is a role of its own, drawn in both styles", () => {
     assert.deepEqual(parseLineRole("zone"), { role: "zone" });
     for (const render of RENDER_STYLES) assert.equal(lineLook("zone", DEFAULT_STYLE, render).visible, true);
+  });
+
+  test("bloomMsaaSamples disables MSAA when supersampling or below high quality", () => {
+    assert.equal(bloomMsaaSamples("high", 1), 4);
+    assert.equal(bloomMsaaSamples("high", 2), 0);
+    assert.equal(bloomMsaaSamples("high", 1.5), 0);
+    assert.equal(bloomMsaaSamples("medium", 1), 0);
+    assert.equal(bloomMsaaSamples("medium", 2), 0);
+    assert.equal(bloomMsaaSamples("low", 1), 0);
+  });
+
+  test("resolveCarQuality keeps valid tiers and defaults to high", () => {
+    assert.equal(resolveCarQuality("high"), "high");
+    assert.equal(resolveCarQuality("medium"), "medium");
+    assert.equal(resolveCarQuality("low"), "low");
+    assert.equal(resolveCarQuality(undefined), "high");
+    assert.equal(resolveCarQuality(""), "high");
+    assert.equal(resolveCarQuality("ultra"), "high");
+    assert.equal(resolveCarQuality("MEDIUM"), "high");
   });
 });

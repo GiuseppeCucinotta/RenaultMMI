@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { AnimatePresence, motion, useReducedMotion, type Target } from "framer-motion";
 import { Navbar } from "@/components/Navbar";
 import { Background } from "@/components/Background";
@@ -30,6 +30,11 @@ import { useNowPlaying } from "@/hooks/useNowPlaying";
 import { useEntertainmentVolume } from "@/hooks/useEntertainmentVolume";
 import { setVehicle } from "@/hooks/useVehicle";
 import { onDebugVehicle } from "@/lib/car/debug-link";
+import { normalizeVehicle } from "@/lib/car/vehicle";
+import { checkVehicleHealth, getVehicleEndpoint, subscribeVehicle } from "@/services/vehicle";
+
+const VEHICLE_HEALTH_POLL_MS = 5_000;
+const DEBUG_VEHICLE_OVERRIDE_MS = 15_000;
 
 type NavigationTarget = NavId | ((current: NavId) => NavId);
 
@@ -49,6 +54,7 @@ function App() {
   const nowPlaying = useNowPlaying(sourceFeed.selectedSourceId, sourceFeed.sources);
   const { setActiveSource } = useEntertainmentVolume();
   const { state: bluetoothState } = useBluetoothContext();
+  const debugOverrideUntilRef = useRef(0);
   const callInProgress = isCallInProgress(bluetoothState.calls);
   const reducedMotion = Boolean(useReducedMotion());
   const activeView = viewTransition.view;
@@ -106,8 +112,48 @@ function App() {
     };
   }, [setActiveSource]);
 
-  // The debug panel simulates the car until something real reports it.
-  useEffect(() => onDebugVehicle(setVehicle), []);
+  // The debug panel simulates the car and briefly overrides live vehicle-service frames while testing.
+  useEffect(
+    () =>
+      onDebugVehicle((next) => {
+        debugOverrideUntilRef.current = Date.now() + DEBUG_VEHICLE_OVERRIDE_MS;
+        setVehicle(next);
+      }),
+    [],
+  );
+
+  // Live telemetry from vehicle-service (:4600): probe health every 5s while disconnected, then stream SSE.
+  useEffect(() => {
+    if (isDebug) return;
+    let cancelled = false;
+    let baseUrl: string | null = null;
+    let unsubscribe: (() => void) | null = null;
+    let timer: number | null = null;
+
+    const connect = async () => {
+      if (cancelled || unsubscribe) return;
+      baseUrl = baseUrl ?? (await getVehicleEndpoint());
+      if (cancelled || unsubscribe) return;
+      const healthy = await checkVehicleHealth(baseUrl);
+      if (cancelled || unsubscribe) return;
+      if (!healthy) {
+        timer = window.setTimeout(() => void connect(), VEHICLE_HEALTH_POLL_MS);
+        return;
+      }
+      unsubscribe = subscribeVehicle(baseUrl, (serviceState) => {
+        if (cancelled || !serviceState.connected) return;
+        if (Date.now() < debugOverrideUntilRef.current) return;
+        setVehicle(normalizeVehicle(serviceState.vehicle));
+      });
+    };
+
+    void connect();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+      unsubscribe?.();
+    };
+  }, [isDebug]);
 
   useEffect(() => {
     const onHashChange = () => {

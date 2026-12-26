@@ -30,6 +30,7 @@ const services = [
   { name: "cd", entry: "cd-service/index.ts" },
   { name: "settings", entry: "settings-service/index.ts" },
   { name: "trip", entry: "trip-service/index.ts" },
+  { name: "vehicle", entry: "vehicle-service/index.ts" },
 ];
 
 for (const { name, entry } of services) {
@@ -44,6 +45,11 @@ for (const { name, entry } of services) {
         emptyOutDir: true,
         minify: false,
         watch: watch ? {} : null,
+        // Node 22 does not include `node:sqlite` in `module.builtinModules` even
+        // though the builtin exists at runtime, so keep it external explicitly.
+        rollupOptions: {
+          external: ["node:sqlite"],
+        },
       },
     },
   });

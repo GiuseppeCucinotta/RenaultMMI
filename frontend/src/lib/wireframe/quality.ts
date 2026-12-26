@@ -31,3 +31,14 @@ export function gridAt(level: DetailLevel, wanted: GridDensity): GridDensity {
 export function detailLinesAt(level: DetailLevel): boolean {
   return level !== "small";
 }
+
+/** Avoid stacking 4x MSAA on top of supersampling (16x samples/pixel on Pi 5 VideoCore VII). */
+export function bloomMsaaSamples(tier: QualityTier, supersample: number): number {
+  return supersample > 1 || tier !== "high" ? 0 : 4;
+}
+
+/** Validate a quality tier string (e.g. from `VITE_CAR_QUALITY`), defaulting to `"high"`. */
+export function resolveCarQuality(raw: string | undefined): QualityTier {
+  if (raw && (QUALITY_TIERS as readonly string[]).includes(raw)) return raw as QualityTier;
+  return "high";
+}

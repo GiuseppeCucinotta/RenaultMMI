@@ -1,5 +1,6 @@
 import { Pager, type PagerPage } from "@/components/ui/pager";
 import { useTelemetryRecorder } from "@/hooks/useTelemetryHistory";
+import { useVehicle } from "@/hooks/useVehicle";
 import { useI18n, type TranslationKey } from "@/i18n";
 import { NO_READING, vehicleReadouts, type ReadoutId } from "@/lib/car/vehicle";
 import { cn } from "@/lib/utils";
@@ -8,7 +9,6 @@ import { DynamicsPage } from "../telemetry/DynamicsPage";
 import { ElectricalLoadsPage } from "../telemetry/ElectricalLoadsPage";
 import { SportDisplaysPage } from "../telemetry/SportDisplaysPage";
 import { ThermalHistoryPage } from "../telemetry/ThermalHistoryPage";
-import type { CarPanelProps } from "../types";
 
 const READOUT_LABEL: Record<ReadoutId, TranslationKey> = {
   rpm: "car.telemetry.rpm",
@@ -27,8 +27,9 @@ const READOUT_LABEL: Record<ReadoutId, TranslationKey> = {
  * 4. Electrical loads / EcoMeter (accessories + brake lights vs. live total engine fuel burn)
  * 5. Dynamics & Chassis (steering wheel angle, JR5 estimated gear, 3 pedals, 4 ABS wheel speeds)
  */
-export function TelemetryPanel({ vehicle }: CarPanelProps) {
+export function TelemetryPanel() {
   const { t } = useI18n();
+  const vehicle = useVehicle();
   useTelemetryRecorder();
   const readouts = vehicleReadouts(vehicle);
 

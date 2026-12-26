@@ -1,10 +1,10 @@
 /**
  * CAN UDP telemetry adapter unit tests.
  *
- * Covers the Renault Grand Modus Phase 2 signal decoding rules from
- * `VEHICLE_CAN.md` (`0x354` ABS speed + `0xFFFF` cranking filter, `0x551`
- * 8-bit wrapping fuel counter, `0x5C5` odometer + tank level, `0x60D` engine
- * running) as well as real loopback UDP ingestion.
+ * Covers binary `VehiclePayloadV2` decoding, Renault Grand Modus Phase 2 signal
+ * rules (`0x354` ABS speed + `0xFFFF` cranking filter & stale decay, `0x551`
+ * 8-bit wrapping sliding-window fuel counter, `0x5C5` odometer + tank level,
+ * `0x60D` engine running) as well as real loopback UDP ingestion.
  */
 
 import assert from "node:assert/strict";
@@ -12,6 +12,16 @@ import dgram from "node:dgram";
 import { test } from "node:test";
 
 import { createSilentLogger } from "../shared/logger.js";
+import {
+  VALID_ABS_SPEED_BRAKE,
+  VALID_BRAKES,
+  VALID_ENGINE,
+  VALID_ENGINE_TEMP_FUEL,
+  VALID_LIGHTS_DOORS,
+  decodeVehiclePayloadV2,
+  encodeVehiclePayloadV2,
+  type VehiclePayloadV2,
+} from "../shared/vehicle-types.js";
 import {
   ABS_SPEED_INVALID_RAW,
   CAN_FUEL_TICK_LITERS,
@@ -25,6 +35,15 @@ import {
   parseCanUdpPacket,
 } from "../trip-service/telemetry/can-udp.js";
 import type { VehicleSample } from "../trip-service/types.js";
+
+const DRIVE_MASK =
+  VALID_ABS_SPEED_BRAKE | VALID_ENGINE | VALID_ENGINE_TEMP_FUEL | VALID_BRAKES | VALID_LIGHTS_DOORS;
+
+function makeFrame(fields: Partial<VehiclePayloadV2> = {}): VehiclePayloadV2 {
+  const decoded = decodeVehiclePayloadV2(encodeVehiclePayloadV2(fields));
+  assert.ok(decoded, "encodeVehiclePayloadV2 must round-trip cleanly");
+  return decoded;
+}
 
 /* ------------------------ fuelCounterDeltaLiters --------------------------- */
 
@@ -108,98 +127,73 @@ test("estimateTankLiters maps FUEL_LEVEL_RAW into [0, tankCapacityLiters]", () =
 
 /* --------------------------- parseCanUdpPacket ----------------------------- */
 
-test("parseCanUdpPacket decodes valid JSON frames and rejects malformed payloads", () => {
-  const full = parseCanUdpPacket(
-    Buffer.from(
-      JSON.stringify({
-        odometerKm: 193_259,
-        absSpeedRaw: 883,
-        fuelCounterRaw: 42,
-        fuelLevelRaw: 29,
-        engineRunning: true,
-        rpm: 850,
-        distancePulses: 1234,
-      }),
-    ),
-  );
-  assert.deepEqual(full, {
+test("parseCanUdpPacket decodes binary VehiclePayloadV2 only and rejects JSON or malformed packets", () => {
+  const bytes = encodeVehiclePayloadV2({
+    validMask: DRIVE_MASK,
     odometerKm: 193_259,
-    absSpeedRaw: 883,
-    fuelCounterRaw: 42,
+    absVehicleSpeedRaw: 883,
+    fuelConsumptionCnt: 42,
     fuelLevelRaw: 29,
     engineRunning: true,
-    rpm: 850,
+    engineRpmRaw: 6_800, // 850 rpm
     distancePulses: 1234,
+    frameSeq: 5,
   });
+  const parsed = parseCanUdpPacket(Buffer.from(bytes));
+  assert.ok(parsed);
+  assert.equal(parsed.validMask, DRIVE_MASK);
+  assert.equal(parsed.odometerKm, 193_259);
+  assert.equal(parsed.absVehicleSpeedRaw, 883);
+  assert.equal(parsed.fuelConsumptionCnt, 42);
+  assert.equal(parsed.fuelLevelRaw, 29);
+  assert.equal(parsed.engineRunning, true);
+  assert.equal(parsed.engineRpmRaw, 6_800);
+  assert.equal(parsed.distancePulses, 1234);
+  assert.equal(parsed.frameSeq, 5);
 
-  const minimal = parseCanUdpPacket(
-    Buffer.from(
-      JSON.stringify({
-        odometerKm: 193_259,
-        absSpeedRaw: 0,
-        fuelCounterRaw: 0,
-        engineRunning: false,
-      }),
-    ),
-  );
-  assert.deepEqual(minimal, {
-    odometerKm: 193_259,
-    absSpeedRaw: 0,
-    fuelCounterRaw: 0,
-    fuelLevelRaw: null,
-    engineRunning: false,
-    rpm: null,
-    distancePulses: null,
-  });
-
-  // Malformed payloads return null cleanly.
-  assert.equal(parseCanUdpPacket(Buffer.alloc(0)), null);
-  assert.equal(parseCanUdpPacket(Buffer.from("{not-json")), null);
-  assert.equal(parseCanUdpPacket(Buffer.from("[]")), null);
-  assert.equal(parseCanUdpPacket(Buffer.from("{}")), null);
+  // JSON payloads must be rejected — strictly binary VehiclePayloadV2.
   assert.equal(
     parseCanUdpPacket(
       Buffer.from(
         JSON.stringify({
           odometerKm: 193_259,
-          absSpeedRaw: 0,
-          fuelCounterRaw: 0,
-          engineRunning: "yes",
-        }),
-      ),
-    ),
-    null,
-  );
-  assert.equal(
-    parseCanUdpPacket(
-      Buffer.from(
-        JSON.stringify({
-          odometerKm: 193_259,
-          absSpeedRaw: 0,
-          fuelCounterRaw: 999,
+          absSpeedRaw: 883,
+          fuelCounterRaw: 42,
           engineRunning: true,
         }),
       ),
     ),
     null,
   );
+  assert.equal(parseCanUdpPacket(Buffer.alloc(0)), null);
+  assert.equal(parseCanUdpPacket(Buffer.from([0x52, 0x4d, 0x02, 0x00])), null);
+
+  // Wrong magic / wrong version on 54-byte buffer returns null.
+  const badMagic = Buffer.from(bytes);
+  badMagic[0] = 0x00;
+  assert.equal(parseCanUdpPacket(badMagic), null);
+
+  const badVersion = Buffer.from(bytes);
+  badVersion[2] = 1;
+  assert.equal(parseCanUdpPacket(badVersion), null);
 });
 
 /* -------------------------- CanSampleAccumulator --------------------------- */
 
-test("CanSampleAccumulator filters 0xFFFF cranking spikes without corrupting speed", () => {
-  const acc = new CanSampleAccumulator();
+test("CanSampleAccumulator filters 0xFFFF cranking spikes and decays stale speed to 0", () => {
+  const acc = new CanSampleAccumulator({ speedStaleMs: 2000 });
 
   // Cranking spike before any valid speed → defaults to 0, never 655.35.
   const s1 = acc.push(
-    {
+    makeFrame({
+      validMask: DRIVE_MASK,
       odometerKm: 193_259,
-      absSpeedRaw: ABS_SPEED_INVALID_RAW,
-      fuelCounterRaw: 10,
+      absVehicleSpeedRaw: ABS_SPEED_INVALID_RAW,
+      fuelConsumptionCnt: 10,
       fuelLevelRaw: 28,
       engineRunning: true,
-      rpm: 300,
-    },
+      engineRpmRaw: 2_400, // 300 rpm
+    }),
     1_000,
   );
   assert.ok(s1 !== null);
@@ -212,33 +206,81 @@ test("CanSampleAccumulator filters 0xFFFF cranking spikes without corrupting spe
 
   // Real vehicle speed arrives.
   const s2 = acc.push(
-    {
+    makeFrame({
+      validMask: DRIVE_MASK,
       odometerKm: 193_259,
-      absSpeedRaw: 883,
-      fuelCounterRaw: 12,
+      absVehicleSpeedRaw: 883,
+      fuelConsumptionCnt: 12,
       fuelLevelRaw: 28,
       engineRunning: true,
-      rpm: 1_400,
-    },
+      engineRpmRaw: 11_200, // 1400 rpm
+    }),
     2_000,
   );
   assert.ok(s2 !== null);
   assert.equal(s2.speedKmh, 8.83);
+  assert.equal(s2.engineRpm, 1_400);
 
-  // Brief ABS 0xFFFF spike mid-drive → holds last valid speed (8.83 km/h).
+  // Brief ABS 0xFFFF spike mid-drive (dt = 1000 ms < 2000 ms) → holds last valid speed.
   const s3 = acc.push(
-    {
+    makeFrame({
+      validMask: DRIVE_MASK,
       odometerKm: 193_259,
-      absSpeedRaw: ABS_SPEED_INVALID_RAW,
-      fuelCounterRaw: 14,
+      absVehicleSpeedRaw: ABS_SPEED_INVALID_RAW,
+      fuelConsumptionCnt: 14,
       fuelLevelRaw: 28,
       engineRunning: true,
-      rpm: 1_450,
-    },
+      engineRpmRaw: 11_600,
+    }),
     3_000,
   );
   assert.ok(s3 !== null);
   assert.equal(s3.speedKmh, 8.83);
+
+  // Stale timeout reached (dt = 2000 ms >= 2000 ms) → decays to 0.
+  const s4 = acc.push(
+    makeFrame({
+      validMask: DRIVE_MASK,
+      odometerKm: 193_259,
+      absVehicleSpeedRaw: ABS_SPEED_INVALID_RAW,
+      fuelConsumptionCnt: 14,
+      fuelLevelRaw: 28,
+      engineRunning: true,
+      engineRpmRaw: 11_600,
+    }),
+    4_000,
+  );
+  assert.ok(s4 !== null);
+  assert.equal(s4.speedKmh, 0);
+
+  // Valid speed again, then engine off + 0xFFFF → decays to 0 immediately.
+  const s5 = acc.push(
+    makeFrame({
+      validMask: DRIVE_MASK,
+      odometerKm: 193_259,
+      absVehicleSpeedRaw: 2_500,
+      fuelConsumptionCnt: 15,
+      fuelLevelRaw: 28,
+      engineRunning: true,
+      engineRpmRaw: 10_000,
+    }),
+    5_000,
+  );
+  assert.equal(s5?.speedKmh, 25);
+
+  const s6 = acc.push(
+    makeFrame({
+      validMask: DRIVE_MASK,
+      odometerKm: 193_259,
+      absVehicleSpeedRaw: ABS_SPEED_INVALID_RAW,
+      fuelConsumptionCnt: 15,
+      fuelLevelRaw: 28,
+      engineRunning: false,
+      engineRpmRaw: 0,
+    }),
+    5_500,
+  );
+  assert.equal(s6?.speedKmh, 0);
 });
 
 test("CanSampleAccumulator tracks fuel flow across samples including 8-bit wraparound", () => {
@@ -246,14 +288,15 @@ test("CanSampleAccumulator tracks fuel flow across samples including 8-bit wrapa
 
   const t0 = 1_700_000_000_000;
   const first = acc.push(
-    {
+    makeFrame({
+      validMask: DRIVE_MASK,
       odometerKm: 193_259,
-      absSpeedRaw: 0,
-      fuelCounterRaw: 250,
+      absVehicleSpeedRaw: 0,
+      fuelConsumptionCnt: 250,
       fuelLevelRaw: 30,
       engineRunning: true,
-      rpm: 840,
-    },
+      engineRpmRaw: 6_720, // 840 rpm
+    }),
     t0,
   );
   assert.ok(first !== null);
@@ -262,14 +305,15 @@ test("CanSampleAccumulator tracks fuel flow across samples including 8-bit wrapa
 
   // 9 seconds later, counter wraps 250 → 14 (20 ticks = 0.0016 L → 0.64 L/h).
   const second = acc.push(
-    {
+    makeFrame({
+      validMask: DRIVE_MASK,
       odometerKm: 193_259,
-      absSpeedRaw: 0,
-      fuelCounterRaw: 14,
+      absVehicleSpeedRaw: 0,
+      fuelConsumptionCnt: 14,
       fuelLevelRaw: 30,
       engineRunning: true,
-      rpm: 830,
-    },
+      engineRpmRaw: 6_640, // 830 rpm
+    }),
     t0 + 9_000,
   );
   assert.ok(second !== null);
@@ -279,16 +323,17 @@ test("CanSampleAccumulator tracks fuel flow across samples including 8-bit wrapa
   );
   assert.ok(Math.abs(acc.totalFuelLiters - 0.0016) < 1e-12);
 
-  // Engine off sets ignition to false and zero delta reports 0 L/h.
+  // Engine off sets ignition to false and reports 0 L/h.
   const third = acc.push(
-    {
+    makeFrame({
+      validMask: DRIVE_MASK,
       odometerKm: 193_259,
-      absSpeedRaw: 0,
-      fuelCounterRaw: 14,
+      absVehicleSpeedRaw: 0,
+      fuelConsumptionCnt: 14,
       fuelLevelRaw: 30,
       engineRunning: false,
-      rpm: 0,
-    },
+      engineRpmRaw: 0,
+    }),
     t0 + 10_000,
   );
   assert.ok(third !== null);
@@ -298,23 +343,64 @@ test("CanSampleAccumulator tracks fuel flow across samples including 8-bit wrapa
 
   // Out-of-order (backwards) timestamp is rejected without corrupting state.
   const stale = acc.push(
-    {
+    makeFrame({
+      validMask: DRIVE_MASK,
       odometerKm: 193_259,
-      absSpeedRaw: 500,
-      fuelCounterRaw: 20,
+      absVehicleSpeedRaw: 500,
+      fuelConsumptionCnt: 20,
       engineRunning: true,
-    },
+    }),
     t0 + 5_000,
   );
   assert.equal(stale, null);
 });
 
+test("CanSampleAccumulator 60 Hz fuel regression produces smooth ~0.64 L/h and supports minEmitIntervalMs", () => {
+  const acc = new CanSampleAccumulator({ fuelWindowMs: 1500 });
+  const throttled = new CanSampleAccumulator({ fuelWindowMs: 1500, minEmitIntervalMs: 1000 });
+
+  let maxRate = 0;
+  const steadyRates: number[] = [];
+  const emittedThrottled: VehicleSample[] = [];
+
+  for (let i = 0; i < 180; i += 1) {
+    const t = Math.round(i * 16.6 * 10) / 10;
+    const frame = makeFrame({
+      validMask: DRIVE_MASK,
+      odometerKm: 193_259,
+      absVehicleSpeedRaw: 0,
+      fuelConsumptionCnt: (253 + Math.floor(i / 27)) & 0xff,
+      fuelLevelRaw: 28,
+      engineRunning: true,
+      engineRpmRaw: 6_400,
+    });
+
+    const sample = acc.push(frame, t);
+    assert.ok(sample);
+    if (sample.fuelFlowLph !== null) {
+      if (sample.fuelFlowLph > maxRate) maxRate = sample.fuelFlowLph;
+      if (t >= 1500) steadyRates.push(sample.fuelFlowLph);
+    }
+
+    const th = throttled.push(frame, t);
+    if (th) emittedThrottled.push(th);
+  }
+
+  assert.ok(maxRate < 1.0, `expected no 17 L/h pulse spike, got max ${maxRate}`);
+  const avg = steadyRates.reduce((a, b) => a + b, 0) / steadyRates.length;
+  assert.ok(Math.abs(avg - 0.64) < 0.08, `expected ~0.64 L/h average, got ${avg}`);
+
+  // 180 frames spanning ~2.97 s at minEmitIntervalMs=1000 emits 3 samples while integrating all 6 ticks.
+  assert.equal(emittedThrottled.length, 3);
+  assert.ok(Math.abs(throttled.totalFuelLiters - 6 * CAN_FUEL_TICK_LITERS) < 1e-12);
+});
+
 /* ------------------------- CanUdpTelemetrySource --------------------------- */
 
-function sendUdp(port: number, payload: string | Buffer): Promise<void> {
+function sendUdp(port: number, payload: string | Uint8Array): Promise<void> {
   return new Promise((resolve, reject) => {
     const client = dgram.createSocket("udp4");
-    const buf = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
+    const buf = typeof payload === "string" ? Buffer.from(payload, "utf8") : Buffer.from(payload);
     client.send(buf, port, "127.0.0.1", (err) => {
       client.close();
       if (err) reject(err);
@@ -341,7 +427,7 @@ function waitForCount<T>(items: T[], count: number, timeoutMs = 1_500): Promise<
   });
 }
 
-test("CanUdpTelemetrySource receives loopback UDP frames, ignores malformed packets, and stops cleanly", async () => {
+test("CanUdpTelemetrySource receives binary UDP frames, ignores JSON/malformed packets, and stops cleanly", async () => {
   let clock = 1_700_000_000_000;
   const source = new CanUdpTelemetrySource({
     port: 0,
@@ -361,37 +447,47 @@ test("CanUdpTelemetrySource receives loopback UDP frames, ignores malformed pack
   assert.ok(port > 0, `expected ephemeral port > 0, got ${port}`);
   assert.equal(source.getPort(), port);
 
-  // 1. Send a valid initial frame with a valid speed and fuel counter.
+  // 1. Send a valid initial binary frame.
+  await sendUdp(
+    port,
+    encodeVehiclePayloadV2({
+      validMask: DRIVE_MASK,
+      odometerKm: 193_259,
+      absVehicleSpeedRaw: 883,
+      fuelConsumptionCnt: 250,
+      fuelLevelRaw: 28,
+      engineRunning: true,
+      engineRpmRaw: 12_000, // 1500 rpm
+      distancePulses: 400,
+    }),
+  );
+  await waitForCount(received, 1);
+
+  // 2. Send JSON and malformed binary packets — must be silently ignored.
   await sendUdp(
     port,
     JSON.stringify({
       odometerKm: 193_259,
       absSpeedRaw: 883,
       fuelCounterRaw: 250,
-      fuelLevelRaw: 28,
       engineRunning: true,
-      rpm: 1_500,
-      distancePulses: 400,
     }),
   );
-  await waitForCount(received, 1);
-
-  // 2. Send malformed packets — must be silently ignored.
   await sendUdp(port, "not valid json");
-  await sendUdp(port, JSON.stringify({ engineRunning: "nope" }));
-  await sendUdp(port, Buffer.from([0x00, 0xff, 0x13, 0x37]));
+  await sendUdp(port, new Uint8Array([0x00, 0xff, 0x13, 0x37]));
 
-  // 3. Advance clock by 9 s and send a second valid frame with a 0xFFFF spike + wrap.
-  clock += 9_000;
+  // 3. Advance clock by 1000 ms (< speedStaleMs=2000, >= default minEmitIntervalMs=1000) with 0xFFFF spike + wrap.
+  clock += 1_000;
   await sendUdp(
     port,
-    JSON.stringify({
+    encodeVehiclePayloadV2({
+      validMask: DRIVE_MASK,
       odometerKm: 193_260,
-      absSpeedRaw: ABS_SPEED_INVALID_RAW,
-      fuelCounterRaw: 14,
+      absVehicleSpeedRaw: ABS_SPEED_INVALID_RAW,
+      fuelConsumptionCnt: 4, // 250 → 4 = 10 ticks = 0.0008 L over 1 s = 2.88 L/h
       fuelLevelRaw: 28,
       engineRunning: true,
-      rpm: 1_600,
+      engineRpmRaw: 12_800, // 1600 rpm
     }),
   );
   await waitForCount(received, 2);
@@ -407,12 +503,13 @@ test("CanUdpTelemetrySource receives loopback UDP frames, ignores malformed pack
     engineRpm: 1_500,
   });
 
-  assert.equal(received[1].timestamp, 1_700_000_009_000);
+  assert.equal(received[1].timestamp, 1_700_000_001_000);
   assert.equal(received[1].odometerKm, 193_260);
-  assert.equal(received[1].speedKmh, 8.83, "0xFFFF spike held last valid speed");
+  assert.equal(received[1].speedKmh, 8.83, "0xFFFF spike held last valid speed within 2s window");
   assert.equal(received[1].fuelLevelLiters, 25);
   assert.ok(
-    received[1].fuelFlowLph !== null && Math.abs(received[1].fuelFlowLph - 0.64) < 1e-9,
+    received[1].fuelFlowLph !== null && Math.abs(received[1].fuelFlowLph - 2.88) < 1e-9,
+    `expected 2.88 L/h, got ${received[1].fuelFlowLph}`,
   );
   assert.equal(received[1].ignition, true);
   assert.equal(received[1].engineRpm, 1_600);

@@ -3,6 +3,10 @@
 import type { SystemInfo } from "../../services/shared/system-info";
 
 declare global {
+  interface ImportMetaEnv {
+    readonly VITE_CAR_QUALITY?: string;
+  }
+
   interface DebugAPI {
     getSystemInfo: () => Promise<SystemInfo>;
     getAppInfo: () => Promise<{ name: string; version: string }>;
@@ -44,6 +48,10 @@ declare global {
     getEndpoint: () => Promise<{ baseUrl: string }>;
   }
 
+  interface VehicleApi {
+    getEndpoint: () => Promise<{ baseUrl: string }>;
+  }
+
   interface EntertainmentVolumeState {
     volume: number;
     activeSourceId: string;
@@ -66,6 +74,7 @@ declare global {
     cd?: CdApi;
     settings?: SettingsApi;
     trip?: TripApi;
+    vehicle?: VehicleApi;
     entertainmentAudio?: EntertainmentAudioApi;
   }
 }

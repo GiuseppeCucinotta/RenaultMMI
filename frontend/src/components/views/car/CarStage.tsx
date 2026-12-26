@@ -5,7 +5,7 @@ import { partTones, toneChanges, type StageTarget } from "@/lib/car/sections";
 import type { VehicleScene } from "@/lib/car/vehicle";
 import { LIGHT_IDS, OPENING_IDS, type PartId } from "@/lib/wireframe/manifest";
 import { stageSupersample } from "@/lib/wireframe/props";
-import type { QualityTier } from "@/lib/wireframe/quality";
+import { resolveCarQuality, type QualityTier } from "@/lib/wireframe/quality";
 import type { Tone } from "@/lib/wireframe/state";
 import { cn } from "@/lib/utils";
 import { WireframeCar } from "@/wireframe/WireframeCar";
@@ -26,8 +26,12 @@ export interface CarStageProps {
   fallback?: ReactNode;
   /** The step down if the Raspberry Pi cannot hold `high`. */
   quality?: QualityTier;
+  /** Pause the render loop while the stage is hidden. */
+  paused?: boolean;
   className?: string;
 }
+
+const DEFAULT_CAR_QUALITY = resolveCarQuality(import.meta.env.VITE_CAR_QUALITY);
 
 /**
  * The owner's car, live, filling its box: one model for the whole Car app. Sections move its
@@ -38,7 +42,7 @@ export interface CarStageProps {
  * Thin lines break up and stair-step at one canvas pixel per screen pixel, so the car is drawn
  * larger than it is shown (`stageSupersample`: twice over at `high`) and scaled down.
  */
-export function CarStage({ target, scene, problems, label, fallback = null, quality = "high", className }: CarStageProps) {
+export function CarStage({ target, scene, problems, label, fallback = null, quality = DEFAULT_CAR_QUALITY, paused = false, className }: CarStageProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const carRef = useRef<WireframeCar | null>(null);
@@ -91,6 +95,10 @@ export function CarStage({ target, scene, problems, label, fallback = null, qual
       car.dispose();
     };
   }, [quality]);
+
+  useEffect(() => {
+    carRef.current?.setPaused(paused);
+  }, [paused, quality]);
 
   useEffect(() => {
     const car = carRef.current;

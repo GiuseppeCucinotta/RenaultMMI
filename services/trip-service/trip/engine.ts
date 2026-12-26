@@ -41,7 +41,6 @@ import {
   classifyTankDelta,
   consumptionFrom,
   formatMetric,
-  litersFromFlow,
   odometerStep,
   round,
 } from "./consumption.js";
@@ -79,7 +78,8 @@ interface DraftStage {
   endLat: number | null;
   endLon: number | null;
   moved: boolean;
-  flowSamples: { timestamp: number; flowLph: number }[];
+  lastFlowSample: { timestamp: number; flowLph: number } | null;
+  flowSampleCount: number;
   flowLiters: number;
   tankLiters: number;
   tankLevel: number | null;
@@ -204,8 +204,6 @@ export class TripEngine {
       return;
     }
 
-    if (sample.timestamp >= 1718001200000 && sample.timestamp <= 1718001206000) {
-    }
     this.resumeIfParked(sample);
     this.accumulate(sample);
     this.flushIfDue(sample.timestamp);
@@ -375,8 +373,9 @@ export class TripEngine {
       endLat: this.lastLocation?.lat ?? null,
       endLon: this.lastLocation?.lon ?? null,
       moved: (sample.speedKmh ?? 0) > this.movementEpsilonKmh,
-      flowSamples:
-        sample.fuelFlowLph === null ? [] : [{ timestamp: sample.timestamp, flowLph: sample.fuelFlowLph }],
+      lastFlowSample:
+        sample.fuelFlowLph === null ? null : { timestamp: sample.timestamp, flowLph: sample.fuelFlowLph },
+      flowSampleCount: sample.fuelFlowLph === null ? 0 : 1,
       flowLiters: 0,
       tankLiters: 0,
       tankLevel: sample.fuelLevelLiters,
@@ -440,8 +439,15 @@ export class TripEngine {
    */
   private accumulateFuel(sample: VehicleSample, stage: DraftStage): void {
     if (sample.fuelFlowLph !== null) {
-      stage.flowSamples.push({ timestamp: sample.timestamp, flowLph: sample.fuelFlowLph });
-      stage.flowLiters = litersFromFlow(stage.flowSamples);
+      const next = { timestamp: sample.timestamp, flowLph: sample.fuelFlowLph };
+      if (stage.lastFlowSample !== null) {
+        const hours = (next.timestamp - stage.lastFlowSample.timestamp) / 3_600_000;
+        if (hours > 0) {
+          stage.flowLiters += ((stage.lastFlowSample.flowLph + next.flowLph) / 2) * hours;
+        }
+      }
+      stage.lastFlowSample = next;
+      stage.flowSampleCount += 1;
     }
 
     if (sample.fuelLevelLiters === null) return;
@@ -475,7 +481,7 @@ export class TripEngine {
 
   /** Litres burned so far: flow when available, tank level otherwise. */
   private litersBurned(stage: DraftStage): number {
-    if (stage.flowSamples.length >= 2) return Math.max(0, stage.flowLiters);
+    if (stage.flowSampleCount >= 2) return Math.max(0, stage.flowLiters);
     return Math.max(0, stage.tankLiters);
   }
 

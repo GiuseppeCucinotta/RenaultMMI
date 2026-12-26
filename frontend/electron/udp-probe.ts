@@ -16,7 +16,10 @@ export function createUdpProbe(port = 4000, host = '127.0.0.1'): UdpProbe {
 
   const start = (onFrame: (frame: UdpFrame) => void) => {
     if (socket) return
-    socket = dgram.createSocket('udp4')
+    socket = dgram.createSocket({ type: 'udp4', reuseAddr: true })
+    socket.on('error', (err) => {
+      console.warn('[udp-probe] socket error:', err.message)
+    })
     socket.on('message', (msg) => {
       onFrame({
         hex: Array.from(msg).map((b) => b.toString(16).padStart(2, '0')).join(' '),
@@ -29,7 +32,11 @@ export function createUdpProbe(port = 4000, host = '127.0.0.1'): UdpProbe {
 
   const stop = () => {
     if (!socket) return
-    socket.close()
+    try {
+      socket.close()
+    } catch {
+      /* already closed */
+    }
     socket = null
   }
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { CarFront } from "lucide-react";
 
-import { useMaintenance } from "@/hooks/useMaintenance";
+import { useMaintenanceContext } from "@/context/maintenance";
 import { getVehicle, setVehicle, useVehicle } from "@/hooks/useVehicle";
 import { sendDebugVehicle } from "@/lib/car/debug-link";
 import { driveAt, VEHICLE_PRESETS, type VehiclePresetId } from "@/lib/car/simulate";
@@ -38,6 +38,7 @@ type ReadingId =
   | "steeringAngleDeg"
   | "fuelRateLph"
   | "fuelLevelRaw"
+  | "dashDimmer"
   | "engineLoadPct"
   | "coolantTempC"
   | "outsideTempC"
@@ -49,6 +50,7 @@ const READINGS: { id: ReadingId; label: string; unit: string; min: number; max: 
   { id: "steeringAngleDeg", label: "Steering", unit: "°", min: -540, max: 540, step: 5 },
   { id: "fuelRateLph", label: "Fuel flow", unit: "L/h", min: 0, max: 20, step: 0.1 },
   { id: "fuelLevelRaw", label: "Fuel level (raw)", unit: "/ 56", min: 0, max: 56, step: 1 },
+  { id: "dashDimmer", label: "Dash dimmer", unit: "/ 255", min: 0, max: 255, step: 1 },
   { id: "engineLoadPct", label: "Engine load", unit: "%", min: 0, max: 100, step: 1 },
   { id: "coolantTempC", label: "Coolant", unit: "°C", min: -20, max: 130, step: 1 },
   { id: "outsideTempC", label: "Outside temp", unit: "°C", min: -20, max: 50, step: 1 },
@@ -93,7 +95,7 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
  * in kilometres are worked out there), so this slider writes to the service — or to the browser mock.
  */
 function Odometer() {
-  const { list, mode, setOdometerKm } = useMaintenance();
+  const { list, mode, setOdometerKm } = useMaintenanceContext();
   const [dragged, setDragged] = useState<number | null>(null);
   const km = dragged ?? list?.odometerKm ?? null;
 
@@ -133,6 +135,10 @@ export function VehiclePanel() {
   const vehicle = useVehicle();
   const [driving, setDriving] = useState(false);
   const issues = vehicleIssues(vehicle).length;
+  const wheelSlipDelta =
+    vehicle.wheelSpeedsKmh === null
+      ? null
+      : Math.round((vehicle.wheelSpeedsKmh.fl - vehicle.speedKmh) * 10) / 10;
 
   // "Live drive": the readings sway on their own, as they would on the road.
   useEffect(() => {
@@ -227,6 +233,7 @@ export function VehiclePanel() {
                 fuelRateLph: null,
                 fuelLevelRaw: null,
                 outsideTempC: null,
+                dashDimmer: null,
                 wheelSpeedsKmh: null,
                 engineLoadPct: null,
                 coolantTempC: null,
@@ -292,6 +299,35 @@ export function VehiclePanel() {
               </label>
             );
           })}
+          <label className="flex flex-col gap-1.5">
+            <span className="flex items-baseline justify-between text-[10px] uppercase tracking-wider text-white/40">
+              Wheel slip Δ
+              <span className="font-mono text-xs normal-case text-warm-100">
+                {wheelSlipDelta === null
+                  ? "--"
+                  : `${wheelSlipDelta > 0 ? "+" : ""}${wheelSlipDelta.toFixed(1)}`}{" "}
+                km/h
+              </span>
+            </span>
+            <input
+              type="range"
+              min={-10}
+              max={10}
+              step={0.5}
+              value={wheelSlipDelta === null ? 0 : Math.max(-10, Math.min(10, wheelSlipDelta))}
+              disabled={driving}
+              onChange={(event) => {
+                const delta = Number(event.target.value);
+                const base = vehicle.speedKmh;
+                const fl = Math.max(0, Math.round((base + delta) * 10) / 10);
+                apply({
+                  ...vehicle,
+                  wheelSpeedsKmh: { fl, fr: base, rl: base, rr: base },
+                });
+              }}
+              className="w-full accent-warm-500 disabled:opacity-40"
+            />
+          </label>
         </div>
         <Odometer />
       </div>

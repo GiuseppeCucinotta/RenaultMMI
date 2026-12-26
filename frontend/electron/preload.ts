@@ -78,6 +78,11 @@ contextBridge.exposeInMainWorld("trip", {
     ipcRenderer.invoke("trip:get-endpoint") as Promise<{ baseUrl: string }>,
 });
 
+contextBridge.exposeInMainWorld("vehicle", {
+  getEndpoint: async (): Promise<{ baseUrl: string }> =>
+    ipcRenderer.invoke("vehicle:get-endpoint") as Promise<{ baseUrl: string }>,
+});
+
 contextBridge.exposeInMainWorld("entertainmentAudio", {
   getState: (): Promise<EntertainmentVolumeState> =>
     ipcRenderer.invoke("entertainment:get-state") as Promise<EntertainmentVolumeState>,

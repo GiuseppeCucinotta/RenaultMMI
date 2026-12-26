@@ -33,6 +33,8 @@ export interface TripConfig {
   refuelDeltaLiters: number;
   /** How often the open stage's live totals are flushed to SQLite. */
   flushIntervalMs: number;
+  /** Optional base URL of `vehicle-service` (`VEHICLE_BASE_URL`) for live CAN telemetry. */
+  vehicleBaseUrl?: string;
 }
 
 function positiveNumber(raw: string | undefined, fallback: number): number {
@@ -53,6 +55,7 @@ function defaultDatabasePath(): string {
 
 export function resolveConfig(env: NodeJS.ProcessEnv = process.env): TripConfig {
   const simulate = env.TRIP_DEV_SIMULATE === "1";
+  const vehicleBaseUrl = env.VEHICLE_BASE_URL?.trim() || undefined;
   return {
     port: Number(env.TRIP_PORT ?? 4500),
     dbPath: env.TRIP_DB_PATH?.trim() || defaultDatabasePath(),
@@ -67,5 +70,6 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): TripConfig 
     maxOdometerJumpKm: positiveNumber(env.TRIP_MAX_ODOMETER_JUMP_KM, 500),
     refuelDeltaLiters: positiveNumber(env.TRIP_REFUEL_DELTA_L, 2),
     flushIntervalMs: positiveNumber(env.TRIP_FLUSH_INTERVAL_MS, 1000),
+    ...(vehicleBaseUrl ? { vehicleBaseUrl } : {}),
   };
 }

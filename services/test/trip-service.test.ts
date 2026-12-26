@@ -8,8 +8,18 @@
  */
 
 import assert from "node:assert/strict";
+import dgram from "node:dgram";
 import { test } from "node:test";
 
+import { createSilentLogger } from "../shared/logger.js";
+import {
+  VALID_ABS_SPEED_BRAKE,
+  VALID_BRAKES,
+  VALID_ENGINE,
+  VALID_ENGINE_TEMP_FUEL,
+  VALID_LIGHTS_DOORS,
+  encodeVehiclePayloadV2,
+} from "../shared/vehicle-types.js";
 import {
   ManualLocationSource,
   ManualTelemetrySource,
@@ -17,10 +27,12 @@ import {
 } from "../trip-service/ports.js";
 import { TripService } from "../trip-service/service.js";
 import { TripStore } from "../trip-service/store/store.js";
+import { VehicleServiceTelemetrySource } from "../trip-service/telemetry/vehicle-client.js";
 import type { TripConfig } from "../trip-service/config.js";
 import type { TripPreferences } from "../trip-service/types.js";
 import { DEFAULT_PREFERENCES } from "../trip-service/types.js";
-import { apiGet, apiPost } from "./support.js";
+import { VehicleService } from "../vehicle-service/service.js";
+import { apiGet, apiPost, sleep, waitFor } from "./support.js";
 
 const T0 = 1_718_000_000_000;
 const MINUTE = 60_000;
@@ -848,4 +860,201 @@ test("a dev seed refuses an unknown action", async () => {
       400,
     );
   });
+});
+
+/* ------------------- real telemetry keep-alive & vehicle-service ------------ */
+
+test("real telemetry ingestion and open stages prevent idle auto-suspend", async () => {
+  let clock = T0;
+  const store = new TripStore(":memory:");
+  const source = new ManualTelemetrySource();
+  const service = new TripService(config({ devMode: false }), {
+    store,
+    preferences: new StaticSettingsProvider(DEFAULT_PREFERENCES),
+    telemetry: source,
+    now: () => new Date(clock),
+    settings: { autoSuspend: true, idleTimeoutMs: 60 },
+    logger: createSilentLogger(),
+    installProcessHandlers: false,
+  });
+
+  await service.start();
+  const baseUrl = `http://127.0.0.1:${service.port}`;
+
+  try {
+    // 1. A recent parked sample (within 60 s) keeps the service awake even with no open stage.
+    source.emit({
+      timestamp: clock,
+      odometerKm: 100_000,
+      speedKmh: 0,
+      fuelLevelLiters: 30,
+      fuelFlowLph: 0,
+      ignition: false,
+      engineRpm: 0,
+    });
+    await sleep(140);
+    const healthRecent = await apiGet<{ suspended: boolean }>(`${baseUrl}/api/health`);
+    assert.equal(
+      healthRecent.body.suspended,
+      false,
+      "recent real telemetry (<60 s) must prevent auto-suspend",
+    );
+
+    // 2. An open driving stage keeps the service awake even after >60 s without new samples.
+    source.emit({
+      timestamp: clock + 1_000,
+      odometerKm: 100_000,
+      speedKmh: 50,
+      fuelLevelLiters: 30,
+      fuelFlowLph: 4,
+      ignition: true,
+      engineRpm: 2000,
+    });
+    source.emit({
+      timestamp: clock + 2_000,
+      odometerKm: 100_014 / 1000 + 100_000,
+      speedKmh: 50,
+      fuelLevelLiters: 29.99,
+      fuelFlowLph: 4,
+      ignition: true,
+      engineRpm: 2000,
+    });
+    clock += 120_000; // > 60 s since last sample, but stage is still open
+    await sleep(140);
+    const healthOpenStage = await apiGet<{ suspended: boolean }>(`${baseUrl}/api/health`);
+    assert.equal(
+      healthOpenStage.body.suspended,
+      false,
+      "an open driving stage must prevent auto-suspend",
+    );
+
+    // 3. Once the stage is closed and >60 s have elapsed with no new telemetry, auto-suspend fires.
+    (service as unknown as { engine: { closeOpenStage(at: number): void } }).engine.closeOpenStage(
+      clock,
+    );
+    clock += 120_000;
+    await waitFor(
+      async () => (await apiGet<{ suspended: boolean }>(`${baseUrl}/api/health`)).body.suspended,
+      "auto-suspend after stage closes and telemetry goes silent",
+    );
+  } finally {
+    await service.stop();
+    store.close();
+  }
+});
+
+function sendUdpPacket(port: number, payload: Uint8Array): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const client = dgram.createSocket("udp4");
+    client.send(Buffer.from(payload), port, "127.0.0.1", (err) => {
+      client.close();
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
+test("VehicleServiceTelemetrySource streams live UDP packets from VehicleService into TripService", async () => {
+  const vehicleService = new VehicleService(
+    {
+      port: 0,
+      udpPort: 0,
+      host: "127.0.0.1",
+      broadcastIntervalMs: 20,
+      connectionTimeoutMs: 3000,
+      fuelWindowMs: 1500,
+      speedStaleMs: 2000,
+    },
+    {
+      logger: createSilentLogger(),
+      installProcessHandlers: false,
+    },
+  );
+  await vehicleService.start();
+  const udpPort = await vehicleService.whenUdpReady();
+
+  const store = new TripStore(":memory:");
+  const vehicleClient = new VehicleServiceTelemetrySource({
+    baseUrl: `http://127.0.0.1:${vehicleService.port}`,
+    sampleIntervalMs: 30,
+    logger: createSilentLogger(),
+  });
+  const tripService = new TripService(config({ devMode: false }), {
+    store,
+    preferences: new StaticSettingsProvider(DEFAULT_PREFERENCES),
+    telemetry: vehicleClient,
+    logger: createSilentLogger(),
+    installProcessHandlers: false,
+  });
+  await tripService.start();
+  const tripBaseUrl = `http://127.0.0.1:${tripService.port}`;
+
+  try {
+    // Wait briefly so SSE connection is established, then inject two UDP packets.
+    await waitFor(
+      async () =>
+        (await apiGet<{ clients: number }>(`http://127.0.0.1:${vehicleService.port}/api/health`))
+          .body.clients >= 1,
+      "trip-service SSE client connected to vehicle-service",
+    );
+
+    const mask =
+      VALID_ABS_SPEED_BRAKE |
+      VALID_ENGINE |
+      VALID_ENGINE_TEMP_FUEL |
+      VALID_BRAKES |
+      VALID_LIGHTS_DOORS;
+
+    await sendUdpPacket(
+      udpPort,
+      encodeVehiclePayloadV2({
+        validMask: mask,
+        absVehicleSpeedRaw: 6_000, // 60 km/h
+        engineRpmRaw: 16_000, // 2000 rpm
+        fuelConsumptionCnt: 10,
+        odometerKm: 193_500,
+        fuelLevelRaw: 28,
+        engineRunning: true,
+        frameSeq: 1,
+      }),
+    );
+
+    await waitFor(
+      async () =>
+        (await apiGet<{ vehicleSamples: number }>(`${tripBaseUrl}/api/status`)).body
+          .vehicleSamples >= 1,
+      "first vehicle sample ingested by trip-service",
+    );
+
+    await sleep(60);
+
+    await sendUdpPacket(
+      udpPort,
+      encodeVehiclePayloadV2({
+        validMask: mask,
+        absVehicleSpeedRaw: 6_500, // 65 km/h
+        engineRpmRaw: 17_600, // 2200 rpm
+        fuelConsumptionCnt: 12,
+        odometerKm: 193_502,
+        fuelLevelRaw: 28,
+        engineRunning: true,
+        frameSeq: 2,
+      }),
+    );
+
+    await waitFor(
+      async () =>
+        (await apiGet<{ vehicleSamples: number }>(`${tripBaseUrl}/api/status`)).body
+          .vehicleSamples >= 2,
+      "second vehicle sample ingested by trip-service",
+    );
+
+    const odo = await apiGet<{ km: number | null }>(`${tripBaseUrl}/api/odometer`);
+    assert.equal(odo.status, 200);
+    assert.equal(odo.body.km, 193_502);
+  } finally {
+    await tripService.stop();
+    await vehicleService.stop();
+    store.close();
+  }
 });

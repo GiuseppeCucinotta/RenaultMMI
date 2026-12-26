@@ -18,11 +18,12 @@ export class TransparentBloom {
   private quadScene = new THREE.Scene();
   private quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private scale = 0.5;
+  private samples = 4;
   private w = 1;
   private h = 1;
 
   constructor(private renderer: THREE.WebGLRenderer, private scene: THREE.Scene, private camera: THREE.Camera) {
-    this.base = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+    this.base = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: this.samples });
     this.composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
     this.composer.renderToScreen = false;
     const rp = new RenderPass(scene, camera);
@@ -35,10 +36,22 @@ export class TransparentBloom {
   }
 
   setSize(w: number, h: number): void {
-    this.w = w;
-    this.h = h;
-    this.base.setSize(w, h);
+    this.w = Math.max(1, w);
+    this.h = Math.max(1, h);
+    this.base.setSize(this.w, this.h);
     this.applyScale();
+  }
+
+  setSamples(samples: number): void {
+    const next = Math.max(0, Math.round(samples));
+    if (next === this.samples) return;
+    this.samples = next;
+    this.base.dispose();
+    this.base = new THREE.WebGLRenderTarget(Math.max(1, this.w), Math.max(1, this.h), {
+      type: THREE.HalfFloatType,
+      samples: this.samples,
+    });
+    (this.quad.material as THREE.ShaderMaterial).uniforms.tBase.value = this.base.texture;
   }
 
   setScale(scale: number): void {

@@ -13,7 +13,11 @@
  *   2. OBD-II calculated engine load (`engineLoadPct`, 0–100%) scaling the full-load torque curve.
  *   3. CAN accelerator pedal (`pedals.throttlePct` from `0x181`) while the engine is running.
  */
+import { clamp, stepSmoothedValue, type SmoothStepResult } from "@/lib/math";
+import { arcPath, polarPoint, type Point2D } from "@/lib/svg-geometry";
 import { NO_READING, type VehicleState } from "./vehicle";
+
+export { arcPath, polarPoint, stepSmoothedValue, type Point2D, type SmoothStepResult };
 
 /** SI conversion factor: P(kW) = T(Nm) × rpm / 9549. */
 export const KW_TORQUE_DIVISOR = 9549;
@@ -63,8 +67,6 @@ export const TORQUE_CURVE_NM: readonly TorqueCurvePoint[] = [
   { rpm: 5500, torqueNm: 20 },
   { rpm: 6000, torqueNm: 0 },
 ] as const;
-
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
 /** Piecewise-linear full-load torque (Nm) at the given engine speed. */
 export function fullLoadTorqueNm(rpm: number): number {
@@ -227,49 +229,6 @@ export function gaugeAngle(value: number, max: number): number {
   return GAUGE_START_DEG + ratio * GAUGE_SWEEP_DEG;
 }
 
-export interface Point2D {
-  readonly x: number;
-  readonly y: number;
-}
-
-/**
- * Converts a compass-style dial angle (`0°` = 12 o'clock, clockwise positive) at `radius`
- * around `(cx, cy)` into SVG Cartesian coordinates.
- */
-export function polarPoint(cx: number, cy: number, radius: number, angleDeg: number): Point2D {
-  const rad = ((angleDeg - 90) * Math.PI) / 180;
-  return {
-    x: cx + radius * Math.cos(rad),
-    y: cy + radius * Math.sin(rad),
-  };
-}
-
-const fmtCoord = (value: number) => Number(value.toFixed(2));
-
-/**
- * Builds an SVG `d` arc command along a circle of `radius` centred at `(cx, cy)` from
- * `startDeg` to `endDeg` (0° = 12 o'clock, clockwise positive). Returns `""` for a zero span.
- */
-export function arcPath(
-  cx: number,
-  cy: number,
-  radius: number,
-  startDeg: number,
-  endDeg: number,
-): string {
-  const span = endDeg - startDeg;
-  if (!Number.isFinite(span) || Math.abs(span) < 1e-4 || radius <= 0) {
-    return "";
-  }
-  const clampedSpan = clamp(span, -359.99, 359.99);
-  const start = polarPoint(cx, cy, radius, startDeg);
-  const end = polarPoint(cx, cy, radius, startDeg + clampedSpan);
-  const largeArcFlag = Math.abs(clampedSpan) > 180 ? 1 : 0;
-  const sweepFlag = clampedSpan >= 0 ? 1 : 0;
-  const r = fmtCoord(radius);
-  return `M ${fmtCoord(start.x)} ${fmtCoord(start.y)} A ${r} ${r} 0 ${largeArcFlag} ${sweepFlag} ${fmtCoord(end.x)} ${fmtCoord(end.y)}`;
-}
-
 export interface GaugeTick {
   readonly value: number;
   readonly angleDeg: number;
@@ -295,35 +254,7 @@ export function gaugeTicks(spec: Pick<GaugeSpec, "max" | "rated" | "step" | "min
   return ticks;
 }
 
-// ---------------------------------------------------------------- smoothing & BMW F10 6WB focus
-
-export interface SmoothStepResult {
-  readonly value: number;
-  /** True once the smoothed value has snapped onto `target` so the animation loop can stop. */
-  readonly settled: boolean;
-}
-
-/**
- * Time-independent exponential smoothing step (`1 - e^(-dt/tau)`).
- * Bridges discrete 4–10 Hz telemetry ticks into fluid 60 fps needle/readout motion and snaps
- * cleanly onto `target` within `epsilon` so idle gauges draw zero CPU.
- */
-export function stepSmoothedValue(
-  current: number,
-  target: number,
-  dtMs: number,
-  tauMs = 155,
-  epsilon = 0.05,
-): SmoothStepResult {
-  if (!Number.isFinite(target)) return { value: 0, settled: true };
-  if (!Number.isFinite(current) || tauMs <= 0) return { value: target, settled: true };
-  if (Math.abs(target - current) <= epsilon) return { value: target, settled: true };
-  const dt = Math.max(0, Math.min(100, dtMs));
-  const alpha = 1 - Math.exp(-dt / tauMs);
-  const next = current + (target - current) * alpha;
-  if (Math.abs(target - next) <= epsilon) return { value: target, settled: true };
-  return { value: next, settled: false };
-}
+// ---------------------------------------------------------------- BMW F10 6WB focus
 
 export interface TickLabelEmphasis {
   /** Proximity spotlight in `[0, 1]`: `1` right under the needle, `0` outside the lens radius. */

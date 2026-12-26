@@ -1,18 +1,18 @@
 #pragma once
 
-#define _DEFAULT_SOURCE
-#include <netinet/in.h>
-#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <pthread.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#define DEFAULT_UDP_HOST "127.0.0.1"
+#define DEFAULT_UDP_PORT 4000u
+#define DEFAULT_UDP_RATE_HZ 20u
 
-#define PORT 4000
-#define N60_REFRESH_MS 16666
+typedef struct {
+  const char *host;
+  uint16_t port;
+  uint32_t rate_hz;
+  bool verbose;
+} UdpSenderConfig;
 
-/* @brief Create UDP socket via an internal function and send to localhost:4000
- * a snapshot to VehicleState */
-void *udp_loop();
+/* UDP publisher thread: periodically sends 54-byte VehiclePayloadV2 packets. */
+void *udp_loop(void *arg);

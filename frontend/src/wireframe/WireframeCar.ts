@@ -15,7 +15,7 @@ import {
   CONTRACT_VERSION, OPENING_IDS, SENSOR_BANDS, SUBJECTS,
   type AnchorId, type LightId, type OpeningId, type PartId, type SensorBand, type SensorId, type SubjectId,
 } from "@/lib/wireframe/manifest";
-import { detailLevel, detailLinesAt, gridAt, QUALITY, type QualityTier } from "@/lib/wireframe/quality";
+import { bloomMsaaSamples, detailLevel, detailLinesAt, gridAt, QUALITY, type QualityTier } from "@/lib/wireframe/quality";
 import { clampLevel, clampSteer, isIdle, lineShow, showsThrough, surfaceShow, toScreen, type PartShow, type Tone } from "@/lib/wireframe/state";
 import type { Vec3 } from "@/lib/wireframe/types";
 
@@ -58,6 +58,24 @@ interface Opening {
   state: OpeningState;
 }
 
+/** Shared GLB binary cache so view transitions (Home <-> CarView) avoid re-fetching the model. */
+const glbBufferCache = new Map<string, Promise<ArrayBuffer>>();
+
+function fetchGlbBuffer(url: string): Promise<ArrayBuffer> {
+  let pending = glbBufferCache.get(url);
+  if (!pending) {
+    pending = fetch(url).then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+      return res.arrayBuffer();
+    });
+    pending.catch(() => {
+      if (glbBufferCache.get(url) === pending) glbBufferCache.delete(url);
+    });
+    glbBufferCache.set(url, pending);
+  }
+  return pending;
+}
+
 /** The owner's Grand Modus in real time, as an amber wireframe or as a solid silver car (see the design doc). */
 export class WireframeCar {
   private renderer: THREE.WebGLRenderer;
@@ -71,8 +89,14 @@ export class WireframeCar {
   private pixelRatioCap = 1.5;
   /** Canvas pixels drawn per screen pixel, on top of the pixel ratio (a small picture of the car: see `setSupersample`). */
   private supersample = 1;
+  private qualityTier: QualityTier = "high";
   /** Something changed since the last drawn frame. */
   private dirty = true;
+  private paused = false;
+  private disposed = false;
+  private ticking = false;
+  private steerRad = 0;
+  private sensorBands = new Map<SensorId, SensorBand | null>();
   private renderStyle: RenderStyle = "wireframe";
   private floor: THREE.Mesh;
   private openings = new Map<OpeningId, Opening>();
@@ -95,12 +119,26 @@ export class WireframeCar {
     this.floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14).rotateX(-Math.PI / 2), floorMaterial(0.855, 2.017));
     this.floor.renderOrder = -1;
     this.scene.add(this.floor);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.onVisibilityChange);
+    }
     this.applyStyle();
-    this.raf = requestAnimationFrame(this.tick);
   }
 
   async load(url: string): Promise<void> {
-    const gltf = await new GLTFLoader().loadAsync(url);
+    const loader = new GLTFLoader();
+    let gltf: Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
+    if (typeof fetch === "function") {
+      try {
+        const buf = await fetchGlbBuffer(url);
+        gltf = await loader.parseAsync(buf.slice(0), "");
+      } catch {
+        gltf = await loader.loadAsync(url);
+      }
+    } else {
+      gltf = await loader.loadAsync(url);
+    }
+    if (this.disposed) return;
     const root = gltf.scene;
     const car = root.getObjectByName("GrandModus");
     const version: unknown = car?.userData.contract_version;
@@ -168,30 +206,48 @@ export class WireframeCar {
 
   /** Turn a lamp on or off, or dim it: 0 … 1. One id drives every lamp of that function, on both sides. */
   setLight(id: LightId, level: number): void {
-    this.show(id, { level: clampLevel(level) });
+    const clamped = clampLevel(level);
+    const targets = this.targetParts(id);
+    if (targets.every((part) => part.show.level === clamped)) return;
+    for (const part of targets) {
+      if (part.show.level === clamped) continue;
+      part.show = { ...part.show, level: clamped };
+      this.applyPart(part);
+    }
   }
 
   /** Make parts stand out ("accent": being talked about, "warning": a problem) or go back to "normal". */
   setHighlight(ids: readonly PartId[], tone: Tone): void {
-    for (const id of ids) this.show(id, { tone });
+    for (const id of ids) {
+      for (const part of this.targetParts(id)) {
+        if (part.show.tone === tone) continue;
+        part.show = { ...part.show, tone };
+        this.applyPart(part);
+      }
+    }
   }
 
   /** Show the band a parking sensor reports an obstacle in, or none. */
   setSensorBand(id: SensorId, band: SensorBand | null): void {
+    if ((this.sensorBands.get(id) ?? null) === band) return;
+    this.sensorBands.set(id, band);
     for (const b of SENSOR_BANDS) {
       const zone = this.parts.get(`${id.replace("sensor_", "zone_")}_${b}`);
       if (zone) zone.node.visible = b === band;
     }
-    this.dirty = true;
+    this.markDirty();
   }
 
   /** Steer the front wheels: radians, positive to the left, clamped to full lock. */
   setSteer(radians: number): void {
+    const clamped = clampSteer(radians);
+    if (Math.abs(clamped - this.steerRad) < 1e-4) return;
+    this.steerRad = clamped;
     for (const id of ["wheel_fl", "wheel_fr"]) {
       const wheel = this.parts.get(id);
-      if (wheel) wheel.node.rotation.y = clampSteer(radians);
+      if (wheel) wheel.node.rotation.y = clamped;
     }
-    this.dirty = true;
+    this.markDirty();
   }
 
   /** Fly to the view that shows a subject best (the manifest's list). */
@@ -210,20 +266,22 @@ export class WireframeCar {
 
   /** Trade looks for speed in one step (see QUALITY); the Pi starts from "medium". */
   setQuality(tier: QualityTier): void {
+    this.qualityTier = tier;
     const q = QUALITY[tier];
     this.pixelRatioCap = q.pixelRatioCap;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q.pixelRatioCap) * this.supersample);
     this.style = { ...this.style, bloomRes: q.bloomRes, gridDensity: q.gridDensity };
+    this.bloom.setSamples(bloomMsaaSamples(this.qualityTier, this.supersample));
     this.resize(this.size.w, this.size.h);
   }
 
-  private show(id: string, change: Partial<PartShow>): void {
+  private targetParts(id: string): Part[] {
+    const out: Part[] = [];
     for (const name of [id, ...(this.lamps.get(id) ?? [])]) {
       const part = this.parts.get(name);
-      if (!part) continue;
-      part.show = { ...part.show, ...change };
-      this.applyPart(part);
+      if (part) out.push(part);
     }
+    return out;
   }
 
   /**
@@ -233,6 +291,7 @@ export class WireframeCar {
   setSupersample(factor: number): void {
     this.supersample = Math.max(1, factor);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.pixelRatioCap) * this.supersample);
+    this.bloom.setSamples(bloomMsaaSamples(this.qualityTier, this.supersample));
     this.resize(this.size.w, this.size.h);
   }
 
@@ -248,7 +307,10 @@ export class WireframeCar {
 
   setOpen(id: OpeningId, open: boolean): void {
     const o = this.openings.get(id);
-    if (o) o.state = { ...o.state, target: open ? 1 : 0 };
+    const target = open ? 1 : 0;
+    if (!o || o.state.target === target) return;
+    o.state = { ...o.state, target };
+    this.scheduleFrame();
   }
 
   isOpen(id: OpeningId): boolean {
@@ -268,11 +330,12 @@ export class WireframeCar {
   setPose(pose: CameraPose): void {
     this.flight = null;
     this.pose = pose;
-    this.dirty = true;
+    this.markDirty();
   }
 
   flyTo(pose: CameraPose, ms = 1200): void {
     this.flight = { from: this.pose, to: pose, t0: performance.now(), ms };
+    this.scheduleFrame();
   }
 
   flyToPreset(id: PresetId): void {
@@ -292,18 +355,31 @@ export class WireframeCar {
   orbit(dxPx: number, dyPx: number): void {
     this.flight = null;
     this.pose = orbitPose(this.pose, -dxPx * 0.006, dyPx * 0.004);
-    this.dirty = true;
+    this.markDirty();
   }
 
   setAutoRotate(on: boolean): void {
     this.autoRotate = on;
+    if (on) this.scheduleFrame();
+  }
+
+  /** Pause or resume the on-demand render loop (e.g. while the canvas is hidden). */
+  setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused) {
+      this.cancelFrame();
+    } else if (this.hasWork()) {
+      this.scheduleFrame();
+    }
   }
 
   /** Show or hide a whole part (for example the roof, to look into the car from above). */
   setPartVisible(id: string, on: boolean): void {
     const part = this.parts.get(id);
-    if (part) part.node.visible = on;
-    this.dirty = true;
+    if (!part || part.node.visible === on) return;
+    part.node.visible = on;
+    this.markDirty();
   }
 
   resize(w: number, h: number): void {
@@ -322,6 +398,7 @@ export class WireframeCar {
 
   onFrame(cb: (dtMs: number) => void): () => void {
     this.frameCbs.add(cb);
+    this.scheduleFrame();
     return () => this.frameCbs.delete(cb);
   }
 
@@ -330,11 +407,16 @@ export class WireframeCar {
     return new Promise((done) => {
       this.flight = null;
       this.bench = { frames: [], t0: performance.now(), ms: seconds * 1000, done, next: 0 };
+      this.scheduleFrame();
     });
   }
 
   dispose(): void {
-    cancelAnimationFrame(this.raf);
+    this.disposed = true;
+    this.cancelFrame();
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    }
     this.scene.traverse((o) => {
       const m = o as THREE.Mesh;
       m.geometry?.dispose();
@@ -352,6 +434,55 @@ export class WireframeCar {
     this.renderer.dispose();
   }
 
+  private isSuspended(): boolean {
+    return this.paused || this.disposed || (typeof document !== "undefined" && document.hidden);
+  }
+
+  private cancelFrame(): void {
+    if (this.raf) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    }
+    this.last = 0;
+  }
+
+  private scheduleFrame(): void {
+    if (this.raf || this.ticking || this.isSuspended()) return;
+    this.raf = requestAnimationFrame(this.tick);
+  }
+
+  private markDirty(): void {
+    this.dirty = true;
+    this.scheduleFrame();
+  }
+
+  private hasOpeningsMoving(): boolean {
+    for (const o of this.openings.values()) {
+      if (o.state.progress !== o.state.target) return true;
+    }
+    return false;
+  }
+
+  private hasWork(): boolean {
+    return (
+      !isIdle({
+        dirty: this.dirty,
+        flying: this.flight !== null,
+        autoRotate: this.autoRotate,
+        openingsMoving: this.hasOpeningsMoving(),
+        benchmarking: this.bench !== null,
+      }) || this.frameCbs.size > 0
+    );
+  }
+
+  private onVisibilityChange = (): void => {
+    if (typeof document !== "undefined" && document.hidden) {
+      this.cancelFrame();
+    } else if (this.hasWork()) {
+      this.scheduleFrame();
+    }
+  };
+
   private applyStyle(): void {
     const wire = this.renderStyle === "wireframe";
     for (const p of this.parts.values()) this.applyPart(p);
@@ -359,6 +490,7 @@ export class WireframeCar {
     // the glow belongs to the amber lines; a lit silver car would only turn milky under it
     this.bloom.setScale(wire ? bloomScale(this.style.bloomRes) : 0);
     this.bloom.setStrength(this.style.bloomStrength);
+    this.markDirty();
   }
 
   /** One part's lines and surfaces, from the style, the render style and what the part is showing. */
@@ -395,37 +527,52 @@ export class WireframeCar {
       s.rim.visible = wire;
       (s.rim.material as THREE.ShaderMaterial).uniforms.uStrength.value = this.style.rimStrength;
     }
-    this.dirty = true;
+    this.markDirty();
   }
 
   private tick = (now: number): void => {
-    const dt = this.last ? Math.min(100, now - this.last) : 16;
-    this.last = now;
-    if (this.bench) this.benchStep(now, dt);
-    else if (this.flight) {
-      const t = (now - this.flight.t0) / this.flight.ms;
-      this.pose = lerpPose(this.flight.from, this.flight.to, easeInOutCubic(t));
-      if (t >= 1) {
-        this.flight = null;
-        this.dirty = true;                          // the last step of the flight is still to be drawn
+    this.raf = 0;
+    if (this.isSuspended()) {
+      this.last = 0;
+      return;
+    }
+    this.ticking = true;
+    try {
+      const dt = this.last ? Math.min(100, now - this.last) : 16;
+      this.last = now;
+      if (this.bench) this.benchStep(now, dt);
+      else if (this.flight) {
+        const t = (now - this.flight.t0) / this.flight.ms;
+        this.pose = lerpPose(this.flight.from, this.flight.to, easeInOutCubic(t));
+        if (t >= 1) {
+          this.flight = null;
+          this.dirty = true;                          // the last step of the flight is still to be drawn
+        }
+      } else if (this.autoRotate) this.pose = orbitPose(this.pose, ((6 * Math.PI) / 180) * (dt / 1000), 0);
+      let openingsMoving = false;
+      for (const o of this.openings.values()) {
+        openingsMoving ||= o.state.progress !== o.state.target;
+        o.state = stepOpening(o.state, dt);
+        o.node.quaternion.setFromAxisAngle(o.axis, openingAngle(o.angle, o.state.progress));
       }
-    } else if (this.autoRotate) this.pose = orbitPose(this.pose, ((6 * Math.PI) / 180) * (dt / 1000), 0);
-    let openingsMoving = false;
-    for (const o of this.openings.values()) {
-      openingsMoving ||= o.state.progress !== o.state.target;
-      o.state = stepOpening(o.state, dt);
-      o.node.quaternion.setFromAxisAngle(o.axis, openingAngle(o.angle, o.state.progress));
+      // a car that is standing still is not drawn again: on the Pi an idle screen costs nothing
+      const flying = this.flight !== null;
+      if (!isIdle({ dirty: this.dirty, flying, autoRotate: this.autoRotate, openingsMoving, benchmarking: this.bench !== null })) {
+        this.camera.position.set(...this.pose.position);
+        this.camera.lookAt(...this.pose.target);
+        this.bloom.render();
+        this.dirty = false;
+      }
+      this.frameCbs.forEach((cb) => cb(dt));
+    } finally {
+      this.ticking = false;
     }
-    // a car that is standing still is not drawn again: on the Pi an idle screen costs nothing
-    const flying = this.flight !== null;
-    if (!isIdle({ dirty: this.dirty, flying, autoRotate: this.autoRotate, openingsMoving, benchmarking: this.bench !== null })) {
-      this.camera.position.set(...this.pose.position);
-      this.camera.lookAt(...this.pose.target);
-      this.bloom.render();
-      this.dirty = false;
+    if (this.hasWork() && !this.isSuspended()) {
+      this.raf = requestAnimationFrame(this.tick);
+    } else {
+      this.raf = 0;
+      this.last = 0;
     }
-    this.frameCbs.forEach((cb) => cb(dt));
-    this.raf = requestAnimationFrame(this.tick);
   };
 
   private benchStep(now: number, dt: number): void {

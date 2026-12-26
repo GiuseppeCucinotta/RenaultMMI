@@ -23,6 +23,7 @@
     "cd-service",
     "settings-service",
     "trip-service",
+    "vehicle-service",
     "test"
   ]
 }

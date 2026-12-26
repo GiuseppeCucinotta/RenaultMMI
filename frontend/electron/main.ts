@@ -34,6 +34,7 @@ let bluetoothService: ChildProcess | null = null
 let cdService: ChildProcess | null = null
 let settingsService: ChildProcess | null = null
 let tripService: ChildProcess | null = null
+let vehicleService: ChildProcess | null = null
 const startingServices = new Set<string>()
 const restartingServices = new Set<string>()
 
@@ -48,6 +49,8 @@ const SETTINGS_PORT = process.env.SETTINGS_PORT ?? '4400'
 const SETTINGS_STORE_PATH = process.env.SETTINGS_STORE_PATH
 const TRIP_PORT = process.env.TRIP_PORT ?? '4500'
 const TRIP_DB_PATH = process.env.TRIP_DB_PATH
+const VEHICLE_PORT = process.env.VEHICLE_PORT ?? '4600'
+const VEHICLE_UDP_PORT = process.env.VEHICLE_UDP_PORT ?? '4000'
 /**
  * Development mode. Declared here, with the other constants, because
  * `startTripService` reads it — a `const` referenced from a function that runs
@@ -199,6 +202,10 @@ ipcMain.handle('trip:get-endpoint', () => ({
   baseUrl: `http://127.0.0.1:${TRIP_PORT}`,
 }))
 
+ipcMain.handle('vehicle:get-endpoint', () => ({
+  baseUrl: `http://127.0.0.1:${VEHICLE_PORT}`,
+}))
+
 ipcMain.on('debug-media-feed', (_event, feed: unknown) => {
   win?.webContents.send('debug-media-feed', feed)
 })
@@ -232,10 +239,20 @@ function startJukeboxService() {
   })
 }
 
-function stopJukeboxService() {
-  if (jukeboxService && !jukeboxService.killed) {
-    jukeboxService.kill()
+function terminateServiceChild(child: ChildProcess | null): void {
+  if (!child) return
+  try {
+    child.stdin?.end()
+  } catch {
+    // stdin already closed
   }
+  if (!child.killed) {
+    child.kill('SIGTERM')
+  }
+}
+
+function stopJukeboxService() {
+  terminateServiceChild(jukeboxService)
   jukeboxService = null
 }
 
@@ -257,9 +274,7 @@ function startBluetoothService() {
 }
 
 function stopBluetoothService() {
-  if (bluetoothService && !bluetoothService.killed) {
-    bluetoothService.kill()
-  }
+  terminateServiceChild(bluetoothService)
   bluetoothService = null
 }
 
@@ -284,9 +299,7 @@ function startCdService() {
 }
 
 function stopCdService() {
-  if (cdService && !cdService.killed) {
-    cdService.kill()
-  }
+  terminateServiceChild(cdService)
   cdService = null
 }
 
@@ -311,9 +324,7 @@ function startSettingsService() {
 }
 
 function stopSettingsService() {
-  if (settingsService && !settingsService.killed) {
-    settingsService.kill()
-  }
+  terminateServiceChild(settingsService)
   settingsService = null
 }
 
@@ -334,6 +345,7 @@ function startTripService() {
     ELECTRON_RUN_AS_NODE: '1',
     TRIP_PORT,
     SETTINGS_BASE_URL: `http://127.0.0.1:${SETTINGS_PORT}`,
+    VEHICLE_BASE_URL: `http://127.0.0.1:${VEHICLE_PORT}`,
   }
   // Derived from Electron's own userData rather than left to the service's
   // `~/.config/renault-mmi` default: an appliance can be running from a
@@ -355,10 +367,31 @@ function startTripService() {
 }
 
 function stopTripService() {
-  if (tripService && !tripService.killed) {
-    tripService.kill()
-  }
+  terminateServiceChild(tripService)
   tripService = null
+}
+
+function startVehicleService() {
+  if ((vehicleService && !vehicleService.killed) || startingServices.has('vehicle')) return
+  startingServices.add('vehicle')
+
+  const entry = path.join(SERVICES_DIST, 'vehicle', 'index.js')
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: '1',
+    VEHICLE_PORT,
+    VEHICLE_UDP_PORT,
+  }
+
+  spawnService('vehicle', entry, env, (child) => {
+    startingServices.delete('vehicle')
+    vehicleService = child
+  })
+}
+
+function stopVehicleService() {
+  terminateServiceChild(vehicleService)
+  vehicleService = null
 }
 
 /** A dev rebuild must not race the old child for the port: wait for its exit. */
@@ -400,9 +433,13 @@ function spawnService(
     return
   }
 
-  // stderr is captured, not ignored: a service that dies at startup is exactly
-  // the case where the reason matters, and `stdio: 'ignore'` would swallow it.
-  const child = spawn(process.execPath, [entry], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+  // Keep stdin piped with SERVICE_PARENT_WATCH=1 so the OS signals EOF if main
+  // crashes/exits abruptly, preventing orphaned child services from holding ports.
+  // stderr is captured so startup failures surface in the parent console.
+  const child = spawn(process.execPath, [entry], {
+    env: { ...env, SERVICE_PARENT_WATCH: '1' },
+    stdio: ['pipe', 'ignore', 'pipe'],
+  })
   let startupErrors = ''
   child.stderr?.on('data', (chunk: Buffer) => {
     startupErrors = (startupErrors + chunk.toString()).slice(-2000)
@@ -497,6 +534,7 @@ function watchDevBundles() {
       serviceTarget('cd', () => cdService, startCdService),
       serviceTarget('settings', () => settingsService, startSettingsService),
       serviceTarget('trip', () => tripService, startTripService),
+      serviceTarget('vehicle', () => vehicleService, startVehicleService),
     ],
     {
       onError: (name, error) =>
@@ -596,6 +634,7 @@ app.whenReady().then(() => {
   startBluetoothService()
   startCdService()
   startSettingsService()
+  startVehicleService()
   startTripService()
   watchDevBundles()
   createWindow()
@@ -609,6 +648,7 @@ app.on('will-quit', () => {
   stopCdService()
   stopSettingsService()
   stopTripService()
+  stopVehicleService()
 })
 
 export { createDebugWindow, toggleDebugWindow }

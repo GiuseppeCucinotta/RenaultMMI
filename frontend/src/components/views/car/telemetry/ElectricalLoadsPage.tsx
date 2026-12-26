@@ -25,7 +25,10 @@ import {
   type LoadSeverity,
 } from "@/lib/car/electrical-loads";
 import type { VehicleState } from "@/lib/car/vehicle";
+import { clamp } from "@/lib/math";
 import { cn } from "@/lib/utils";
+
+import { SectionLabel } from "./primitives";
 
 const CONSUMER_LABEL: Record<ElectricalConsumerId, TranslationKey> = {
   airConditioning: "car.telemetry.electrical.consumer.airConditioning",
@@ -67,12 +70,14 @@ const SEVERITY_VALUE_TONE: Record<LoadSeverity, string> = {
 const SEVERITY_BAR_FILL: Record<LoadSeverity, string> = {
   idle: "bg-warm-500",
   low: "bg-gradient-to-r from-warm-300 to-warm-500 shadow-[0_0_10px_rgba(218,140,5,0.45)]",
-  medium: "bg-gradient-to-r from-warm-300 via-warm-500 to-amber-500 shadow-[0_0_12px_rgba(218,140,5,0.55)]",
+  medium:
+    "bg-gradient-to-r from-warm-300 via-warm-500 to-amber-500 shadow-[0_0_12px_rgba(218,140,5,0.55)]",
   high: "bg-gradient-to-r from-warm-400 via-warm-500 to-red-500 shadow-[0_0_14px_rgba(239,68,68,0.55)]",
 };
 
 const ECO_SCALE_TICKS = ["0", "0.25", "0.50", "0.75", "1.0 L/h"] as const;
 const CARD_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+const ELECTRICAL_EPSILON = [0.005, 1, 0.1, 0.02] as const;
 
 export interface ElectricalLoadsPageProps {
   vehicle: VehicleState;
@@ -80,7 +85,8 @@ export interface ElectricalLoadsPageProps {
 
 /**
  * Page 4 of Car → Telemetry: Live EcoMeter and active electrical/auxiliary load breakdown.
- * Derived purely on render from `vehicle` with zero background timers.
+ * Derived purely on render from `vehicle` with zero background timers; all continuous meter
+ * animations run on the GPU compositor (`scaleX` / CSS keyframes).
  */
 export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
   const { t } = useI18n();
@@ -90,12 +96,11 @@ export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
   const summary = evaluateElectricalLoads(vehicle);
   const [smoothFuelLph, smoothWatts, smoothAmps, smoothTotalFuel] = useSmoothedValues(
     [summary.extraFuelLph, summary.electricalWatts, summary.amps, summary.totalEngineFuelLph ?? 0],
-    { tauMs: 130, epsilon: 0.002, instant: reducedMotion },
+    { tauMs: 130, epsilon: ELECTRICAL_EPSILON, maxFps: 30, instant: reducedMotion },
   );
-  const smoothRatio = Math.max(0, Math.min(1, smoothFuelLph / ECOMETER_MAX_LPH));
-  const fillPct = Math.round(smoothRatio * 1000) / 10;
+  const smoothRatio = clamp(smoothFuelLph / ECOMETER_MAX_LPH, 0, 1);
   const hasLoad = summary.active.length > 0;
-  const showFlow = hasLoad && !reducedMotion && fillPct > 1.5;
+  const showFlow = hasLoad && !reducedMotion && smoothRatio > 0.015;
   const hasTotalFuel = summary.totalEngineFuelLph !== null;
   const sharePct = summary.extraFuelLph > 0 ? summary.shareOfTotalPct : null;
 
@@ -105,9 +110,7 @@ export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
       <section className="shrink-0 border-b border-warm-200/10 pb-3.5">
         <div className="flex items-end justify-between gap-4">
           <div className="flex min-w-0 flex-col gap-1">
-            <span className="truncate text-xs uppercase tracking-[0.2em] text-warm-100/50">
-              {t("car.telemetry.electrical.extraFuel")}
-            </span>
+            <SectionLabel>{t("car.telemetry.electrical.extraFuel")}</SectionLabel>
             <div className="flex min-w-0 items-baseline gap-2 whitespace-nowrap">
               <span
                 className={cn(
@@ -130,9 +133,7 @@ export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
             {hasTotalFuel && (
               <>
                 <div className="flex shrink-0 flex-col items-end gap-1 text-right">
-                  <span className="text-xs uppercase tracking-[0.2em] text-warm-100/50">
-                    {t("car.telemetry.electrical.totalFuel")}
-                  </span>
+                  <SectionLabel>{t("car.telemetry.electrical.totalFuel")}</SectionLabel>
                   <div className="flex items-baseline gap-1.5 whitespace-nowrap text-2xl font-light leading-none tabular-nums tracking-tight">
                     <span
                       className={cn(
@@ -150,16 +151,24 @@ export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
             )}
 
             <div className="flex shrink-0 flex-col items-end gap-1 text-right">
-              <span className="text-xs uppercase tracking-[0.2em] text-warm-100/50">
-                {t("car.telemetry.electrical.electricalLoad")}
-              </span>
+              <SectionLabel>{t("car.telemetry.electrical.electricalLoad")}</SectionLabel>
               <div className="flex items-baseline gap-1.5 whitespace-nowrap text-2xl font-light leading-none tabular-nums tracking-tight">
-                <span className={cn("transition-colors duration-200", hasLoad ? "text-warm-50" : "text-warm-100/30")}>
+                <span
+                  className={cn(
+                    "transition-colors duration-200",
+                    hasLoad ? "text-warm-50" : "text-warm-100/30",
+                  )}
+                >
                   {Math.round(smoothWatts)}
                 </span>
                 <span className="text-base text-warm-100/45">W</span>
                 <span className="px-0.5 text-base text-warm-100/30">·</span>
-                <span className={cn("transition-colors duration-200", hasLoad ? "text-warm-50" : "text-warm-100/30")}>
+                <span
+                  className={cn(
+                    "transition-colors duration-200",
+                    hasLoad ? "text-warm-50" : "text-warm-100/30",
+                  )}
+                >
                   {smoothAmps.toFixed(1)}
                 </span>
                 <span className="text-base text-warm-100/45">A</span>
@@ -168,7 +177,7 @@ export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
           </div>
         </div>
 
-        {/* EcoMeter bar with energy sheen and breathing tip glow */}
+        {/* EcoMeter bar with pure-CSS compositor sheen and breathing tip glow */}
         <div className="mt-3.5">
           <div className="relative">
             <div
@@ -181,35 +190,35 @@ export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
             >
               <div
                 className={cn(
-                  "relative h-full overflow-hidden rounded-full transition-colors duration-300",
+                  "relative h-full w-full origin-left overflow-hidden rounded-full transition-colors duration-300",
                   SEVERITY_BAR_FILL[summary.severity],
                 )}
-                style={{ width: `${fillPct}%` }}
+                style={{ transform: `scaleX(${smoothRatio.toFixed(4)})` }}
               >
                 {showFlow && (
-                  <motion.span
+                  <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-warm-50/40 to-transparent"
-                    animate={{ x: ["-120%", "260%"] }}
-                    transition={{ duration: 2.2, repeat: Infinity, ease: "easeInOut" }}
+                    className="pointer-events-none absolute inset-y-0 left-0 w-1/2 animate-eco-sheen bg-gradient-to-r from-transparent via-warm-50/40 to-transparent"
                   />
                 )}
               </div>
             </div>
 
             {showFlow && (
-              <motion.span
+              <div
                 aria-hidden="true"
-                className={cn(
-                  "pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full",
-                  summary.severity === "high"
-                    ? "bg-red-200 shadow-[0_0_10px_#fecaca,0_0_18px_rgba(239,68,68,0.85)]"
-                    : "bg-warm-50 shadow-[0_0_10px_#fff7ea,0_0_16px_rgba(244,158,10,0.85)]",
-                )}
-                style={{ left: `${fillPct}%` }}
-                animate={{ opacity: [0.65, 1, 0.65], scale: [0.85, 1.08, 0.85] }}
-                transition={{ duration: 1.8, repeat: Infinity, ease: "easeInOut" }}
-              />
+                className="pointer-events-none absolute inset-0"
+                style={{ transform: `translateX(${((smoothRatio - 1) * 100).toFixed(2)}%)` }}
+              >
+                <span
+                  className={cn(
+                    "absolute left-full top-1/2 h-3.5 w-3.5 animate-eco-tip-pulse rounded-full",
+                    summary.severity === "high"
+                      ? "bg-red-200 shadow-[0_0_10px_#fecaca,0_0_18px_rgba(239,68,68,0.85)]"
+                      : "bg-warm-50 shadow-[0_0_10px_#fff7ea,0_0_16px_rgba(244,158,10,0.85)]",
+                  )}
+                />
+              </div>
             )}
           </div>
 
@@ -257,15 +266,14 @@ export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
                 <AnimatePresence mode="popLayout" initial={false}>
                   {summary.active.map((consumer) => {
                     const Icon = CONSUMER_ICON[consumer.id];
-                    const barPct = Math.max(
-                      3,
-                      Math.min(100, (consumer.fuelLph / ECOMETER_MAX_LPH) * 100),
-                    );
+                    const barRatio = clamp(consumer.fuelLph / ECOMETER_MAX_LPH, 0.03, 1);
                     return (
                       <motion.li
                         key={consumer.id}
                         layout={!reducedMotion}
-                        initial={reducedMotion ? { opacity: 1 } : { opacity: 0, y: 8, scale: 0.96 }}
+                        initial={
+                          reducedMotion ? { opacity: 1 } : { opacity: 0, y: 8, scale: 0.96 }
+                        }
                         animate={{ opacity: 1, y: 0, scale: 1 }}
                         exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
                         transition={{
@@ -281,7 +289,9 @@ export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
                             {t(CONSUMER_LABEL[consumer.id])}
                           </span>
                           <span className="ml-auto flex shrink-0 items-baseline gap-2 whitespace-nowrap tabular-nums">
-                            <span className="text-xs text-warm-100/50">{consumer.totalWatts} W</span>
+                            <span className="text-xs text-warm-100/50">
+                              {consumer.totalWatts} W
+                            </span>
                             <span className="text-sm font-medium text-warm-400">
                               {formatExtraFuel(consumer.fuelLph)} L/h
                             </span>
@@ -289,9 +299,9 @@ export function ElectricalLoadsPage({ vehicle }: ElectricalLoadsPageProps) {
                         </div>
                         <div className="h-1 w-full overflow-hidden rounded-full bg-warm-100/10">
                           <motion.div
-                            className="h-full rounded-full bg-warm-500"
-                            initial={reducedMotion ? false : { width: 0 }}
-                            animate={{ width: `${barPct}%` }}
+                            className="h-full w-full origin-left rounded-full bg-warm-500"
+                            initial={reducedMotion ? false : { scaleX: 0 }}
+                            animate={{ scaleX: barRatio }}
                             transition={{ duration: reducedMotion ? 0 : 0.28, ease: CARD_EASE }}
                           />
                         </div>

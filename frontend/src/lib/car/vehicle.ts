@@ -5,71 +5,37 @@
  * the 3D model's own ids so nothing has to be translated twice, plus OBD-II readings (`engineLoadPct`,
  * `intakeTempC`) which remain `null` until something reports them.
  */
+import { clamp, formatReading, NO_READING } from "@/lib/math";
 import { LIGHT_IDS, OPENING_IDS, type LightId, type OpeningId, type PartId } from "@/lib/wireframe/manifest";
+import {
+  FUEL_LEVEL_RAW_FULL,
+  VEHICLE_CLIMATE_IDS,
+  VEHICLE_LIGHT_IDS as SHARED_VEHICLE_LIGHT_IDS,
+  VEHICLE_OPENING_IDS as SHARED_VEHICLE_OPENING_IDS,
+  type VehicleClimateId,
+  type VehicleLightId,
+  type VehicleOpeningId,
+  type VehiclePedals,
+  type VehicleState,
+  type WheelSpeeds,
+} from "../../../../services/shared/vehicle-types";
 
 /** The lamps the car reports on the bus. `brake` follows `pedals.brake`; `reverse` follows `reverseGear`. */
-export const VEHICLE_LIGHT_IDS = [
-  "position", "low_beam", "high_beam", "fog_front", "fog_rear", "indicator_l", "indicator_r",
-] as const satisfies readonly LightId[];
-export type VehicleLightId = (typeof VEHICLE_LIGHT_IDS)[number];
+export const VEHICLE_LIGHT_IDS = SHARED_VEHICLE_LIGHT_IDS satisfies readonly LightId[];
 
-/** Climate accessories reported on the bus (`BO_ 884 CLIMATE` in grand_modus.dbc). */
-export const VEHICLE_CLIMATE_IDS = ["airConditioning", "rearDefroster", "fanActive"] as const;
-export type VehicleClimateId = (typeof VEHICLE_CLIMATE_IDS)[number];
+const MODEL_OPENING_IDS = OPENING_IDS satisfies readonly VehicleOpeningId[];
+const SHARED_OPENING_IDS = SHARED_VEHICLE_OPENING_IDS satisfies readonly OpeningId[];
 
-export interface VehiclePedals {
-  /** Accelerator pedal position, 0 … 100 % (`0x181` `THROTTLE_PEDAL`). */
-  throttlePct: number;
-  /** Brake pedal pressed (`0x354` `BRAKE_PEDAL`). */
-  brake: boolean;
-  /** Clutch pedal pressed (`0x181` `CLUTCH_PEDAL`). */
-  clutch: boolean;
-}
-
-export interface WheelSpeeds {
-  fl: number;
-  fr: number;
-  rl: number;
-  rr: number;
-}
-
-export interface VehicleState {
-  /** The bonnet, the four doors and the tailgate: true = open. */
-  open: Record<OpeningId, boolean>;
-  lights: Record<VehicleLightId, boolean>;
-  climate: Record<VehicleClimateId, boolean>;
-  parkingBrake: boolean;
-  reverseGear: boolean;
-  /** The driver's belt is fastened. */
-  seatbelt: boolean;
-  /** Engine running status (`0x60D` `ENGINE_RUNNING`). */
-  engineRunning: boolean;
-  /** Vehicle speed in km/h (`0x354` `ABS_VEHICLE_SPEED`, 0.01 km/h). */
-  speedKmh: number;
-  rpm: number;
-  /** Steering wheel angle in degrees (`0x0C2` `STEERING_ANGLE`, negative = left, positive = right). */
-  steeringAngleDeg: number;
-  /** Live driver pedal inputs (`0x181` & `0x354`). */
-  pedals: VehiclePedals;
-  /** Individual ABS wheel speeds in km/h (`0x284` / `0x285`), `null` while unavailable/cranking. */
-  wheelSpeedsKmh: WheelSpeeds | null;
-  /** Instantaneous fuel flow in L/h derived from `0x551` `FUEL_CONSUMPTION_CNT` (80 mm³/tick). */
-  fuelRateLph: number | null;
-  /** Raw tank level (`0x5C5` `FUEL_LEVEL_RAW`, 0 … 255). */
-  fuelLevelRaw: number | null;
-  /** Ambient exterior temperature in °C (`0x60D` `OUTSIDE_TEMP`). */
-  outsideTempC: number | null;
-  /** Dashboard illumination dimmer (`0x645` `DASH_DIMMER_LEVEL`, 0 … 255). */
-  dashDimmer: number | null;
-  /** Calculated engine load, 0 … 100 (OBD-II). */
-  engineLoadPct: number | null;
-  /** Coolant temperature in °C (`0x551` `COOLANT_TEMP`). */
-  coolantTempC: number | null;
-  /** Intake air temperature in °C (OBD-II). */
-  intakeTempC: number | null;
-  /** Battery/alternator voltage in V (`0x625` `BATTERY_VOLTAGE_RAW` / OBD). */
-  batteryVolts: number | null;
-}
+export {
+  FUEL_LEVEL_RAW_FULL,
+  NO_READING,
+  VEHICLE_CLIMATE_IDS,
+  type VehicleClimateId,
+  type VehicleLightId,
+  type VehiclePedals,
+  type VehicleState,
+  type WheelSpeeds,
+};
 
 /** A parked, locked car: everything shut and off, handbrake on, nothing measured. */
 export const PARKED_VEHICLE: VehicleState = {
@@ -101,12 +67,6 @@ export const PARKED_VEHICLE: VehicleState = {
 /** Approximate Grand Modus steering rack ratio (steering wheel degrees per road-wheel degree). */
 export const STEERING_RATIO = 16;
 
-/**
- * Calibrated raw value of `0x5C5` `FUEL_LEVEL_RAW` at full tank (~50 L; `VEHICLE_CAN.md`
- * observes `29..30` around half tank + reserve).
- */
-export const FUEL_LEVEL_RAW_FULL = 56;
-
 /** Converts `FUEL_LEVEL_RAW` (`0x5C5`) into a `0..100` integer percentage, or `null` when absent. */
 export function fuelLevelPercent(fuelLevelRaw: number | null, rawFull = FUEL_LEVEL_RAW_FULL): number | null {
   if (fuelLevelRaw === null || !Number.isFinite(fuelLevelRaw) || rawFull <= 0) return null;
@@ -125,7 +85,6 @@ export function steeringWheelToRoadRad(steeringAngleDeg: number): number {
 const flag = (value: unknown, fallback: boolean) => (typeof value === "boolean" ? value : fallback);
 const amount = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
 const reading = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === "object" ? (value as Record<string, unknown>) : {});
 
 function normalizeWheelSpeeds(input: unknown): WheelSpeeds | null {
@@ -159,7 +118,7 @@ export function normalizeVehicle(input: unknown): VehicleState {
   const fuelLevel = reading(raw.fuelLevelRaw);
   const dimmer = reading(raw.dashDimmer);
   return {
-    open: Object.fromEntries(OPENING_IDS.map((id) => [id, flag(open[id], false)])) as Record<OpeningId, boolean>,
+    open: Object.fromEntries(MODEL_OPENING_IDS.map((id) => [id, flag(open[id], false)])) as Record<OpeningId, boolean>,
     lights: Object.fromEntries(VEHICLE_LIGHT_IDS.map((id) => [id, flag(lights[id], false)])) as Record<VehicleLightId, boolean>,
     climate: Object.fromEntries(VEHICLE_CLIMATE_IDS.map((id) => [id, flag(climate[id], false)])) as Record<VehicleClimateId, boolean>,
     parkingBrake: flag(raw.parkingBrake, parked.parkingBrake),
@@ -211,7 +170,7 @@ export function vehicleScene(state: VehicleState): VehicleScene {
 
 /** Everything that is open (bonnet, doors, tailgate), in the model's order. */
 export function openOpenings(state: VehicleState): OpeningId[] {
-  return OPENING_IDS.filter((id) => state.open[id]);
+  return SHARED_OPENING_IDS.filter((id) => state.open[id]);
 }
 
 // ---------------------------------------------------------------- what is wrong
@@ -239,6 +198,26 @@ export function issueParts(issues: readonly VehicleIssue[]): PartId[] {
   return [...new Set(issues.flatMap((issue) => issue.parts))];
 }
 
+export type VehicleProblemKey = "car.status.ok" | "car.status.problem" | "car.status.problems";
+
+export interface VehicleProblemSummary {
+  readonly count: number;
+  readonly hasProblems: boolean;
+  readonly key: VehicleProblemKey;
+}
+
+/** Combines active vehicle issues and overdue maintenance items into one status summary. */
+export function vehicleProblemSummary(
+  issues: readonly VehicleIssue[],
+  overdueMaintenance: number,
+): VehicleProblemSummary {
+  const overdue = Number.isFinite(overdueMaintenance) ? Math.max(0, Math.trunc(overdueMaintenance)) : 0;
+  const count = issues.length + overdue;
+  const key: VehicleProblemKey =
+    count === 0 ? "car.status.ok" : count === 1 ? "car.status.problem" : "car.status.problems";
+  return { count, hasProblems: count > 0, key };
+}
+
 // ---------------------------------------------------------------- live readings
 
 export const READOUT_IDS = ["rpm", "speed", "engineLoad", "coolantTemp", "intakeTemp", "battery"] as const;
@@ -251,19 +230,14 @@ export interface Readout {
   unit: string;
 }
 
-/** What `--` stands for: a reading nobody has reported. Never a zero. */
-export const NO_READING = "--";
-
-const print = (value: number | null, decimals = 0) => (value === null ? NO_READING : value.toFixed(decimals));
-
 /** The live readings of the Telemetry section, in the order they are shown. */
 export function vehicleReadouts(state: VehicleState): Readout[] {
   return [
-    { id: "rpm", value: print(state.rpm), unit: "rpm" },
-    { id: "speed", value: print(state.speedKmh), unit: "km/h" },
-    { id: "engineLoad", value: print(state.engineLoadPct), unit: "%" },
-    { id: "coolantTemp", value: print(state.coolantTempC), unit: "°C" },
-    { id: "intakeTemp", value: print(state.intakeTempC), unit: "°C" },
-    { id: "battery", value: print(state.batteryVolts, 1), unit: "V" },
+    { id: "rpm", value: formatReading(state.rpm), unit: "rpm" },
+    { id: "speed", value: formatReading(state.speedKmh), unit: "km/h" },
+    { id: "engineLoad", value: formatReading(state.engineLoadPct), unit: "%" },
+    { id: "coolantTemp", value: formatReading(state.coolantTempC), unit: "°C" },
+    { id: "intakeTemp", value: formatReading(state.intakeTempC), unit: "°C" },
+    { id: "battery", value: formatReading(state.batteryVolts, 1), unit: "V" },
   ];
 }
