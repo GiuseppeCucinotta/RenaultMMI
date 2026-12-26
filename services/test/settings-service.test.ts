@@ -141,6 +141,7 @@ test("registry rejects a duplicate field id", () => {
 test("registry rejects showWhen referencing a field in another category (I2)", () => {
   const vehicle = {
     ...vehicleCategory,
+    groups: undefined,
     fields: [field({ id: "vehicleOnly", kind: "toggle" })],
   };
 
@@ -265,28 +266,33 @@ test("GET /api/categories returns the schema with constraints and no values", as
     );
 
     const audio = response.body.categories.find((category) => category.id === "audio");
-    const slider = audio?.fields.find((candidate) => candidate.id === "demoLevel");
+    const slider = audio?.fields.find((candidate) => candidate.id === "startupMaxVolume");
     assert.deepEqual(slider, {
-      id: "demoLevel",
+      id: "startupMaxVolume",
       kind: "slider",
-      labelKey: "settings.audio.demoLevel.label",
-      helpKey: "settings.audio.demoLevel.help",
-      default: 5,
-      min: 0,
-      max: 10,
+      labelKey: "settings.audio.startupMaxVolume.label",
+      helpKey: "settings.audio.startupMaxVolume.help",
+      default: 18,
+      min: 5,
+      max: 30,
       step: 1,
+      showWhen: { field: "startupVolumeMode", equals: "limit" },
     });
 
     const display = response.body.categories.find((category) => category.id === "display");
-    const select = display?.fields.find((candidate) => candidate.id === "demoTheme");
+    const select = display?.fields.find((candidate) => candidate.id === "brightnessMode");
     assert.equal(select?.kind, "select");
     assert.deepEqual(
       select?.kind === "select" ? select.options.map((option) => option.value) : [],
-      ["dark", "light", "auto"],
+      ["manual", "night_lights", "dash_dimmer"],
     );
 
     const system = response.body.categories.find((category) => category.id === "system");
-    assert.equal(system?.fields[0]?.readOnly, true);
+    const subpages = system?.fields.filter((candidate) => candidate.kind === "subpage") ?? [];
+    assert.deepEqual(
+      subpages.map((candidate) => candidate.id),
+      ["systemWifi", "systemUpdates", "systemInfo"],
+    );
 
     assert.equal("values" in response.body, false, "the schema carries no values");
   });
@@ -297,13 +303,46 @@ test("GET /api/values returns every category and GET /api/values/:id one", async
     const all = await apiGet<ValuesBody>(`${base}/api/values`);
     assert.equal(all.status, 200);
     assert.deepEqual(Object.keys(all.body.values), [...PRODUCTION_CATEGORY_IDS]);
-    assert.deepEqual(all.body.values.audio, { demoLevel: 5 });
-    assert.deepEqual(all.body.values.display, { demoTheme: "dark" });
+    assert.deepEqual(all.body.values.audio, {
+      defaultSource: "bluetooth",
+      startupVolumeMode: "limit",
+      startupMaxVolume: 18,
+      defaultCallVolume: 20,
+      carRingtone: true,
+      toneBass: 0,
+      toneMid: 0,
+      toneTreble: 0,
+      loudness: false,
+      eqPreset: "flat",
+      eqBand63: 0,
+      eqBand160: 0,
+      eqBand400: 0,
+      eqBand1k: 0,
+      eqBand2k5: 0,
+      eqBand6k3: 0,
+      eqBand16k: 0,
+      balance: 0,
+      fader: 0,
+    });
+    assert.deepEqual(all.body.values.display, {
+      brightnessMode: "manual",
+      brightness: 85,
+      nightDimLevel: 45,
+      reducedMotion: false,
+      ambientGlow: "normal",
+      osdDurationSec: "3",
+    });
+    assert.equal("audioAdvanced" in all.body.values.audio, false);
+    assert.equal("systemWifi" in all.body.values.system, false);
 
     const one = await apiGet<CategoryValuesBody>(`${base}/api/values/connectivity`);
     assert.equal(one.status, 200);
     assert.equal(one.body.categoryId, "connectivity");
-    assert.deepEqual(one.body.values, { demoToggle: false, demoRetries: 2 });
+    assert.deepEqual(one.body.values, {
+      autoReconnect: true,
+      autoSyncPhonebook: true,
+      showAllDevices: false,
+    });
 
     const unknown = await apiGet<ErrorBody>(`${base}/api/values/nope`);
     assert.equal(unknown.status, 404);
@@ -318,7 +357,8 @@ test("GET /api/state exposes schema plus values, GET /api/health is the settings
     );
     assert.equal(state.status, 200);
     assert.equal(state.body.categories.length, PRODUCTION_CATEGORY_IDS.length);
-    assert.deepEqual(state.body.values.vehicle, { demoToggle: true });
+    assert.equal(state.body.values.vehicle.tankCapacityLiters, 50);
+    assert.equal(state.body.values.vehicle.clusterAutoDoorLock, true);
 
     const health = await apiGet<HealthBody>(`${base}/api/health`);
     assert.equal(health.body.ok, true);
@@ -349,14 +389,15 @@ test("PATCH rejects an unknown field id with 400 naming it", async () => {
 });
 
 test("PATCH rejects a read-only field with 400 naming it", async () => {
-  await withSettingsService({}, async ({ base }) => {
-    const response = await apiPatch<ErrorBody>(`${base}/api/values/system`, {
-      values: { demoBuildLocked: true },
+  await withFixtureService(async ({ base }) => {
+    const response = await apiPatch<ErrorBody>(`${base}/api/values/test-fixture`, {
+      values: { fixtureLocked: true },
     });
     assert.equal(response.status, 400);
-    assert.match(response.body.error, /demoBuildLocked/);
+    assert.match(response.body.error, /fixtureLocked/);
     assert.equal(
-      (await apiGet<CategoryValuesBody>(`${base}/api/values/system`)).body.values.demoBuildLocked,
+      (await apiGet<CategoryValuesBody>(`${base}/api/values/test-fixture`)).body.values
+        .fixtureLocked,
       false,
     );
   });
@@ -365,101 +406,120 @@ test("PATCH rejects a read-only field with 400 naming it", async () => {
 test("PATCH rejects wrong types with 400 and never mutates", async () => {
   await withSettingsService({}, async ({ base }) => {
     assert.equal(
-      (await apiPatch<ErrorBody>(`${base}/api/values/vehicle`, { values: { demoToggle: "yes" } }))
-        .status,
+      (
+        await apiPatch<ErrorBody>(`${base}/api/values/vehicle`, {
+          values: { clusterAutoDoorLock: "yes" },
+        })
+      ).status,
       400,
     );
     assert.equal(
-      (await apiPatch<ErrorBody>(`${base}/api/values/audio`, { values: { demoLevel: "5" } }))
-        .status,
+      (
+        await apiPatch<ErrorBody>(`${base}/api/values/audio`, {
+          values: { startupMaxVolume: "18" },
+        })
+      ).status,
       400,
     );
     assert.equal(
-      (await apiPatch<ErrorBody>(`${base}/api/values/audio`, { values: { demoLevel: null } }))
-        .status,
+      (
+        await apiPatch<ErrorBody>(`${base}/api/values/audio`, {
+          values: { startupMaxVolume: null },
+        })
+      ).status,
       400,
     );
     assert.equal(
-      (await apiPatch<ErrorBody>(`${base}/api/values/audio`, { values: { demoLevel: Infinity } }))
-        .status,
+      (
+        await apiPatch<ErrorBody>(`${base}/api/values/audio`, {
+          values: { startupMaxVolume: Infinity },
+        })
+      ).status,
       400,
     );
     assert.equal(
-      (await apiPatch<ErrorBody>(`${base}/api/values/display`, { values: { demoTheme: 7 } })).status,
+      (
+        await apiPatch<ErrorBody>(`${base}/api/values/display`, {
+          values: { brightnessMode: 7 },
+        })
+      ).status,
       400,
     );
 
-    assert.deepEqual((await apiGet<CategoryValuesBody>(`${base}/api/values/vehicle`)).body.values, {
-      demoToggle: true,
-    });
-    assert.deepEqual((await apiGet<CategoryValuesBody>(`${base}/api/values/audio`)).body.values, {
-      demoLevel: 5,
-    });
+    assert.equal(
+      (await apiGet<CategoryValuesBody>(`${base}/api/values/vehicle`)).body.values
+        .clusterAutoDoorLock,
+      true,
+    );
+    assert.equal(
+      (await apiGet<CategoryValuesBody>(`${base}/api/values/audio`)).body.values.startupMaxVolume,
+      18,
+    );
   });
 });
 
 test("PATCH snaps a slider step, rejects a half step and rejects out-of-range", async () => {
   await withSettingsService({}, async ({ base }) => {
     const exact = await apiPatch<CategoryValuesBody>(`${base}/api/values/audio`, {
-      values: { demoLevel: 7 },
+      values: { startupMaxVolume: 22 },
     });
     assert.equal(exact.status, 200);
-    assert.equal(exact.body.values.demoLevel, 7);
+    assert.equal(exact.body.values.startupMaxVolume, 22);
 
-    // 7.4 -> 7: a slider track legitimately lands between steps.
+    // 22.4 -> 22: a slider track legitimately lands between steps.
     const snapped = await apiPatch<CategoryValuesBody>(`${base}/api/values/audio`, {
-      values: { demoLevel: 7.4 },
+      values: { startupMaxVolume: 22.4 },
     });
     assert.equal(snapped.status, 200);
-    assert.equal(snapped.body.values.demoLevel, 7);
+    assert.equal(snapped.body.values.startupMaxVolume, 22);
 
     // Out of range is rejected, never clamped: a caller must not be able to
-    // learn that "42" became "10" (spec §6.5).
+    // learn that "42" became "30" (spec §6.5).
     const low = await apiPatch<{ error: string }>(`${base}/api/values/audio`, {
-      values: { demoLevel: -3 },
+      values: { startupMaxVolume: 2 },
     });
     assert.equal(low.status, 400);
-    assert.match(low.body.error, /demoLevel/);
+    assert.match(low.body.error, /startupMaxVolume/);
 
     const high = await apiPatch<{ error: string }>(`${base}/api/values/audio`, {
-      values: { demoLevel: 42 },
+      values: { startupMaxVolume: 42 },
     });
     assert.equal(high.status, 400);
 
     // A rejected write changes nothing.
     const after = await apiGet<CategoryValuesBody>(`${base}/api/values/audio`);
-    assert.equal(after.body.values.demoLevel, 7);
+    assert.equal(after.body.values.startupMaxVolume, 22);
   });
 });
 
 test("PATCH rejects a stepper value off the lattice with 400", async () => {
   await withSettingsService({}, async ({ base }) => {
-    const offLattice = await apiPatch<ErrorBody>(`${base}/api/values/connectivity`, {
-      values: { demoRetries: 2.5 },
+    const offLattice = await apiPatch<ErrorBody>(`${base}/api/values/system`, {
+      values: { idleTimeoutMinutes: 2.5 },
     });
     assert.equal(offLattice.status, 400);
-    assert.match(offLattice.body.error, /demoRetries/);
+    assert.match(offLattice.body.error, /idleTimeoutMinutes/);
 
-    const outOfRange = await apiPatch<ErrorBody>(`${base}/api/values/connectivity`, {
-      values: { demoRetries: 9 },
+    const outOfRange = await apiPatch<ErrorBody>(`${base}/api/values/system`, {
+      values: { idleTimeoutMinutes: 90 },
     });
     assert.equal(outOfRange.status, 400);
 
-    const onLattice = await apiPatch<CategoryValuesBody>(`${base}/api/values/connectivity`, {
-      values: { demoRetries: 4 },
+    const onLattice = await apiPatch<CategoryValuesBody>(`${base}/api/values/system`, {
+      values: { idleTimeoutMinutes: 10 },
     });
     assert.equal(onLattice.status, 200);
-    assert.equal(onLattice.body.values.demoRetries, 4);
+    assert.equal(onLattice.body.values.idleTimeoutMinutes, 10);
   });
 });
 
 test("PATCH rejects a select value outside its options with 400", async () => {
   await withSettingsService({}, async ({ base }) => {
     const response = await apiPatch<ErrorBody>(`${base}/api/values/display`, {
-      values: { demoTheme: "neon" },
+      values: { brightnessMode: "neon" },
     });
     assert.equal(response.status, 400);
-    assert.match(response.body.error, /demoTheme/);
+    assert.match(response.body.error, /brightnessMode/);
   });
 });
 
@@ -511,15 +571,23 @@ test("GET on the reset route is a 405 and an unknown route is a 404", async () =
 test("a partial PATCH merges and always returns the full normalised set", async () => {
   await withSettingsService({}, async ({ base }) => {
     const first = await apiPatch<CategoryValuesBody>(`${base}/api/values/connectivity`, {
-      values: { demoToggle: true },
+      values: { showAllDevices: true },
     });
     assert.equal(first.status, 200);
-    assert.deepEqual(first.body.values, { demoToggle: true, demoRetries: 2 });
+    assert.deepEqual(first.body.values, {
+      autoReconnect: true,
+      autoSyncPhonebook: true,
+      showAllDevices: true,
+    });
 
     const second = await apiPatch<CategoryValuesBody>(`${base}/api/values/connectivity`, {
-      values: { demoRetries: 5 },
+      values: { autoReconnect: false },
     });
-    assert.deepEqual(second.body.values, { demoToggle: true, demoRetries: 5 });
+    assert.deepEqual(second.body.values, {
+      autoReconnect: false,
+      autoSyncPhonebook: true,
+      showAllDevices: true,
+    });
   });
 });
 
@@ -538,17 +606,27 @@ test("a hidden showWhen field is still writable", async () => {
 
 test("reset restores exactly the schema defaults", async () => {
   await withSettingsService({}, async ({ base }) => {
-    await apiPatch(`${base}/api/values/display`, { values: { demoTheme: "light" } });
-    await apiPatch(`${base}/api/values/audio`, { values: { demoLevel: 9 } });
+    await apiPatch(`${base}/api/values/display`, {
+      values: { brightnessMode: "night_lights", brightness: 60 },
+    });
+    await apiPatch(`${base}/api/values/audio`, { values: { startupMaxVolume: 24 } });
 
     const reset = await apiPost<CategoryValuesBody>(`${base}/api/values/display/reset`, {});
     assert.equal(reset.status, 200);
-    assert.deepEqual(reset.body.values, { demoTheme: "dark" });
+    assert.deepEqual(reset.body.values, {
+      brightnessMode: "manual",
+      brightness: 85,
+      nightDimLevel: 45,
+      reducedMotion: false,
+      ambientGlow: "normal",
+      osdDurationSec: "3",
+    });
 
     // The other category is untouched.
-    assert.deepEqual((await apiGet<CategoryValuesBody>(`${base}/api/values/audio`)).body.values, {
-      demoLevel: 9,
-    });
+    assert.equal(
+      (await apiGet<CategoryValuesBody>(`${base}/api/values/audio`)).body.values.startupMaxVolume,
+      24,
+    );
 
     const unknown = await apiPost<ErrorBody>(`${base}/api/values/nope/reset`, {});
     assert.equal(unknown.status, 404);
@@ -563,17 +641,19 @@ test("values persist across a service restart on the same store path", async () 
   const storePath = uniqueStorePath("restart");
   try {
     await withSettingsService({ storePath }, async ({ base }) => {
-      await apiPatch(`${base}/api/values/audio`, { values: { demoLevel: 9 } });
-      await apiPatch(`${base}/api/values/display`, { values: { demoTheme: "auto" } });
+      await apiPatch(`${base}/api/values/audio`, { values: { startupMaxVolume: 25 } });
+      await apiPatch(`${base}/api/values/display`, { values: { brightnessMode: "dash_dimmer" } });
     });
 
     await withSettingsService({ storePath }, async ({ base }) => {
-      assert.deepEqual((await apiGet<CategoryValuesBody>(`${base}/api/values/audio`)).body.values, {
-        demoLevel: 9,
-      });
-      assert.deepEqual((await apiGet<CategoryValuesBody>(`${base}/api/values/display`)).body.values, {
-        demoTheme: "auto",
-      });
+      assert.equal(
+        (await apiGet<CategoryValuesBody>(`${base}/api/values/audio`)).body.values.startupMaxVolume,
+        25,
+      );
+      assert.equal(
+        (await apiGet<CategoryValuesBody>(`${base}/api/values/display`)).body.values.brightnessMode,
+        "dash_dimmer",
+      );
     });
   } finally {
     await fs.rm(storePath, { force: true });
@@ -592,10 +672,10 @@ test("POST /api/settings {suspended:true} works and a PATCH auto-resumes", async
     assert.equal(service.currentPhase, "suspended");
 
     const patched = await apiPatch<CategoryValuesBody>(`${base}/api/values/audio`, {
-      values: { demoLevel: 3 },
+      values: { startupMaxVolume: 12 },
     });
     assert.equal(patched.status, 200);
-    assert.equal(patched.body.values.demoLevel, 3);
+    assert.equal(patched.body.values.startupMaxVolume, 12);
     assert.equal(service.currentPhase, "running");
   });
 });
@@ -610,20 +690,23 @@ test("a failed save is a 500 and rolls the in-RAM values back", async () => {
     await withSettingsService(
       { storePath: path.join(blocker, "settings.json") },
       async ({ base }) => {
-        assert.deepEqual((await apiGet<ValuesBody>(`${base}/api/values`)).body.values.audio, {
-          demoLevel: 5,
-        });
+        assert.equal(
+          (await apiGet<ValuesBody>(`${base}/api/values`)).body.values.audio.startupMaxVolume,
+          18,
+        );
 
         const failed = await apiPatch<ErrorBody>(`${base}/api/values/audio`, {
-          values: { demoLevel: 2 },
+          values: { startupMaxVolume: 10 },
         });
         assert.equal(failed.status, 500);
         assert.match(failed.body.error, /could not save settings/);
 
         // Nothing changed: the request is atomic even when persistence fails.
-        assert.deepEqual((await apiGet<CategoryValuesBody>(`${base}/api/values/audio`)).body.values, {
-          demoLevel: 5,
-        });
+        assert.equal(
+          (await apiGet<CategoryValuesBody>(`${base}/api/values/audio`)).body.values
+            .startupMaxVolume,
+          18,
+        );
       },
     );
   } finally {
@@ -697,15 +780,15 @@ test("the sixth fixture category flows through every route unchanged", async () 
 test("the registry drops unknown ids and keeps registered ones", () => {
   const registry = createRegistry(PRODUCTION_CATEGORIES);
   const filtered = registry.values({
-    vehicle: { demoToggle: false },
+    vehicle: { clusterAutoDoorLock: false },
     ghost: { whatever: 1 },
   });
-  assert.deepEqual(filtered, { vehicle: { demoToggle: false } });
+  assert.deepEqual(filtered, { vehicle: { clusterAutoDoorLock: false } });
 
   // A copy, never the live object.
-  filtered.vehicle.demoToggle = true;
+  filtered.vehicle.clusterAutoDoorLock = true;
   assert.equal(
-    registry.values({ vehicle: { demoToggle: false } }).vehicle.demoToggle,
+    registry.values({ vehicle: { clusterAutoDoorLock: false } }).vehicle.clusterAutoDoorLock,
     false,
   );
 });
@@ -720,4 +803,134 @@ test("fixture category definition stays valid and isolated", () => {
     testFixtureCategory.fields.some((candidate) => candidate.showWhen !== undefined),
     true,
   );
+});
+
+/* -------------------------------------------------------------------------- */
+/* Subpage fields & group artwork                                             */
+/* -------------------------------------------------------------------------- */
+
+test("registry validates subpage fields and rejects empty subpageId or showWhen on subpage", () => {
+  const validSubpage: FieldDef = {
+    id: "aboutPage",
+    kind: "subpage",
+    labelKey: "settings.test.aboutPage.label",
+    subpageId: "system.info",
+    badgeKey: "settings.test.aboutPage.badge",
+    showWhen: { field: "toggle", equals: true },
+  };
+
+  const registry = createRegistry(
+    [
+      fixture({
+        fields: [field({ id: "toggle", kind: "toggle" }), validSubpage],
+        groups: [
+          {
+            id: "info",
+            artwork: "circuit",
+            fields: [field({ id: "toggle", kind: "toggle" }), validSubpage],
+          },
+        ],
+      }),
+    ],
+    ["test-fixture"],
+  );
+  assert.equal(registry.byId.get("test-fixture")?.groups?.[0]?.artwork, "circuit");
+
+  rejectsFixture(
+    {
+      fields: [
+        {
+          id: "emptySubpage",
+          kind: "subpage",
+          labelKey: "settings.test.emptySubpage.label",
+          subpageId: "   ",
+        },
+      ],
+    },
+    /requires a non-empty subpageId/,
+  );
+
+  rejectsFixture(
+    {
+      fields: [
+        {
+          id: "nav",
+          kind: "subpage",
+          labelKey: "settings.test.nav.label",
+          subpageId: "system.info",
+        },
+        field({
+          id: "gatedOnSubpage",
+          kind: "toggle",
+          showWhen: { field: "nav", equals: true },
+        }),
+      ],
+    },
+    /cannot gate on non-value field "nav"/,
+  );
+});
+
+test("subpage fields are omitted from values/persistence and rejected on PATCH with 400", async () => {
+  const subpageField: FieldDef = {
+    id: "wifiSubpage",
+    kind: "subpage",
+    labelKey: "settings.test.wifi.label",
+    subpageId: "connectivity.wifi",
+  };
+  const toggleField = field({ id: "enabled", kind: "toggle", default: false });
+  const registry = createRegistry(
+    [
+      fixture({
+        fields: [toggleField, subpageField],
+      }),
+    ],
+    ["test-fixture"],
+  );
+  const storePath = uniqueStorePath("subpage");
+
+  try {
+    // Seed a stray stored value matching the subpage id: store.load() must drop it.
+    await fs.mkdir(path.dirname(storePath), { recursive: true });
+    await fs.writeFile(
+      storePath,
+      JSON.stringify({
+        version: 1,
+        categories: {
+          "test-fixture": { enabled: true, wifiSubpage: "stale" },
+        },
+      }),
+      "utf8",
+    );
+
+    await withSettingsService({ registry, storePath }, async ({ base }) => {
+      const initial = await apiGet<CategoryValuesBody>(`${base}/api/values/test-fixture`);
+      assert.equal(initial.status, 200);
+      assert.deepEqual(initial.body.values, { enabled: true });
+      assert.equal("wifiSubpage" in initial.body.values, false);
+
+      const rejected = await apiPatch<ErrorBody>(`${base}/api/values/test-fixture`, {
+        values: { wifiSubpage: true },
+      });
+      assert.equal(rejected.status, 400);
+      assert.equal(
+        rejected.body.error,
+        'setting "wifiSubpage" is a subpage and cannot be written',
+      );
+
+      const updated = await apiPatch<CategoryValuesBody>(`${base}/api/values/test-fixture`, {
+        values: { enabled: false },
+      });
+      assert.equal(updated.status, 200);
+      assert.deepEqual(updated.body.values, { enabled: false });
+
+      const reset = await apiPost<CategoryValuesBody>(`${base}/api/values/test-fixture/reset`, {});
+      assert.equal(reset.status, 200);
+      assert.deepEqual(reset.body.values, { enabled: false });
+    });
+
+    const persisted = JSON.parse(await fs.readFile(storePath, "utf8"));
+    assert.deepEqual(persisted.categories["test-fixture"], { enabled: false });
+  } finally {
+    await fs.rm(storePath, { force: true });
+  }
 });

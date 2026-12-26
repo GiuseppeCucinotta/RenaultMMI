@@ -12,7 +12,7 @@
  */
 
 import type { ReactNode } from "react";
-import { Minus, Plus } from "lucide-react";
+import { ChevronRight, Minus, Plus } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { Segmented } from "@/components/ui/segmented";
@@ -24,14 +24,16 @@ import {
   type PlannedField,
 } from "@/lib/settings-layout";
 import type {
-  FieldDef,
+  FieldValue,
   SelectField,
   SliderField,
   StepperField,
+  SubpageField,
   ToggleField,
+  ValueFieldDef,
 } from "@/types/settings";
 
-export interface FieldProps<T extends FieldDef> {
+export interface FieldProps<T extends ValueFieldDef> {
   planned: PlannedField & { field: T };
   onChange: (value: T["default"]) => void;
 }
@@ -65,7 +67,7 @@ function FieldRow({
       tabIndex={0}
       onClick={onRowClick}
       className={cn(
-        "flex items-center justify-between gap-6 rounded-2xl py-2",
+        "group flex items-center justify-between gap-6 rounded-2xl py-2",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/70",
         onRowClick && !planned.field.readOnly && "cursor-pointer",
         planned.field.readOnly && "opacity-45",
@@ -264,6 +266,44 @@ function StepperControl({ planned, onChange }: FieldProps<StepperField>) {
   );
 }
 
+function SubpageControl({
+  planned,
+  onOpenSubpage,
+}: {
+  planned: PlannedField & { field: SubpageField };
+  onOpenSubpage?: (subpageId: string, label: string) => void;
+}) {
+  const { field, label, help, badge } = planned;
+  const disabled = field.readOnly === true;
+
+  const open = () => {
+    if (disabled) return;
+    onOpenSubpage?.(planned.subpageId ?? field.subpageId, label);
+  };
+
+  return (
+    <FieldRow
+      planned={planned}
+      label={label}
+      help={help}
+      onRowClick={disabled ? undefined : open}
+      control={
+        <>
+          {badge ? (
+            <span className="rounded-full border border-warm-500/35 bg-warm-500/15 px-2.5 py-0.5 text-xs font-medium tracking-wide text-warm-300">
+              {badge}
+            </span>
+          ) : null}
+          <ChevronRight
+            aria-hidden="true"
+            className="size-5 text-warm-100/45 transition-colors group-hover:text-warm-50"
+          />
+        </>
+      }
+    />
+  );
+}
+
 /** Defensive row for a `kind` this build does not know yet. */
 function UnsupportedControl({ planned }: { planned: PlannedField }) {
   return (
@@ -279,9 +319,11 @@ function UnsupportedControl({ planned }: { planned: PlannedField }) {
 export function FieldRenderer({
   planned,
   onChange,
+  onOpenSubpage,
 }: {
   planned: PlannedField;
-  onChange: (value: boolean | number | string) => void;
+  onChange: (value: FieldValue) => void;
+  onOpenSubpage?: (subpageId: string, label: string) => void;
 }) {
   switch (planned.field.kind) {
     case "toggle":
@@ -299,6 +341,13 @@ export function FieldRenderer({
     case "stepper":
       return (
         <StepperControl planned={planned as FieldProps<StepperField>["planned"]} onChange={onChange} />
+      );
+    case "subpage":
+      return (
+        <SubpageControl
+          planned={planned as PlannedField & { field: SubpageField }}
+          onOpenSubpage={onOpenSubpage}
+        />
       );
     default:
       return <UnsupportedControl planned={planned} />;

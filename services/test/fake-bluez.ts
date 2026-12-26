@@ -70,6 +70,8 @@ export class FakeBluez extends EventEmitter {
   discovering = false;
   pairable = false;
   discoverable = false;
+  showAllDevices = false;
+  showAllCalls: boolean[] = [];
   devices: BluezDeviceSnapshot[] = [];
   players = new Map<string, BluezPlayer>();
   connectedCalls: string[] = [];
@@ -162,6 +164,13 @@ export class FakeBluez extends EventEmitter {
   async setDiscoverable(value: boolean): Promise<boolean> {
     this.discoverable = value;
     return true;
+  }
+
+  setShowAllDevices(showAll: boolean): void {
+    this.showAllCalls.push(showAll);
+    if (this.showAllDevices === showAll) return;
+    this.showAllDevices = showAll;
+    this.emit("changed");
   }
 
   async resyncNow(): Promise<void> {

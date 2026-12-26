@@ -393,4 +393,48 @@ function radio(): Prop {
   });
 }
 
-export const PROPS: Record<PropId, () => Prop> = { screen, speaker, phone, fuel_pump: fuelPump, circuit, radio };
+/**
+ * Composed Audio hero: the Renault "Update List" head unit angled forward at the bottom-left
+ * paired with a beating loudspeaker driver elevated behind its right shoulder, radiating sound
+ * waves into the foreground. Both animations run together with clean depth separation.
+ */
+function audioRig(): Prop {
+  const root = new THREE.Group();
+  const unit = radio();
+  const driver = speaker();
+
+  unit.root.scale.setScalar(0.8);
+  unit.root.position.set(-0.14, -0.52, 0.2);
+  unit.root.rotation.set(-0.1, 0.08, 0);
+  root.add(unit.root);
+
+  driver.root.scale.setScalar(0.54);
+  driver.root.position.set(0.38, 0.5, -0.18);
+  driver.root.rotation.set(0.12, -0.26, 0);
+  root.add(driver.root);
+
+  return {
+    root,
+    radius: 1.48,
+    rest: { yaw: -0.42, pitch: -0.04, roll: 0 },
+    lines: [...unit.lines, ...driver.lines],
+    animate(t) {
+      unit.animate(t);
+      driver.animate(t);
+    },
+    dispose() {
+      unit.dispose();
+      driver.dispose();
+    },
+  };
+}
+
+export const PROPS: Record<PropId, () => Prop> = {
+  screen,
+  speaker,
+  phone,
+  fuel_pump: fuelPump,
+  circuit,
+  radio,
+  audio_rig: audioRig,
+};

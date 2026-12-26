@@ -9,13 +9,14 @@ import {
   resetSettingsCategory,
   subscribeSettings,
 } from "@/services/settings";
-import type {
-  CategoryDef,
-  FieldValue,
-  SettingsCategoryId,
-  SettingsMode,
-  SettingsState,
-  SettingsValues,
+import {
+  isValueField,
+  type CategoryDef,
+  type FieldValue,
+  type SettingsCategoryId,
+  type SettingsMode,
+  type SettingsState,
+  type SettingsValues,
 } from "@/types/settings";
 
 /** Coalescing window for rapid writes (e.g. continuous slider drags) to protect SD storage and avoid jitter. */
@@ -30,6 +31,8 @@ export interface UseSettingsResult {
   selectCategory: (categoryId: SettingsCategoryId) => void;
   /** Optimistic write; coalesces rapid updates and rolls back if the service rejects them. */
   setValue: (categoryId: SettingsCategoryId, fieldId: string, value: FieldValue) => Promise<void>;
+  /** Optimistic multi-field write in a single PATCH (e.g. applying an EQ preset). */
+  setValues: (categoryId: SettingsCategoryId, patch: SettingsValues) => Promise<void>;
   resetCategory: (categoryId: SettingsCategoryId) => Promise<void>;
 }
 
@@ -187,13 +190,15 @@ export function useSettings(): UseSettingsResult {
    * coalesces rapid bursts (e.g. slider drags) into a single trailing PATCH so
    * disk writes stay light and SSE ticks never pull the slider thumb backward.
    */
-  const setValue = useCallback(
-    async (categoryId: SettingsCategoryId, fieldId: string, value: FieldValue) => {
+  const setValues = useCallback(
+    async (categoryId: SettingsCategoryId, patch: SettingsValues) => {
+      if (Object.keys(patch).length === 0) return;
+
       setState((prev) => ({
         ...prev,
         values: {
           ...prev.values,
-          [categoryId]: { ...prev.values[categoryId], [fieldId]: value },
+          [categoryId]: { ...prev.values[categoryId], ...patch },
         },
       }));
 
@@ -201,7 +206,7 @@ export function useSettings(): UseSettingsResult {
       if (!isService || !baseUrl) return;
 
       const queued = pendingPatchesRef.current.get(categoryId);
-      pendingPatchesRef.current.set(categoryId, { ...(queued ?? {}), [fieldId]: value });
+      pendingPatchesRef.current.set(categoryId, { ...(queued ?? {}), ...patch });
 
       if (cooldownTimersRef.current.has(categoryId)) {
         return;
@@ -221,6 +226,12 @@ export function useSettings(): UseSettingsResult {
     [flushCategoryPatch, isService],
   );
 
+  const setValue = useCallback(
+    (categoryId: SettingsCategoryId, fieldId: string, value: FieldValue) =>
+      setValues(categoryId, { [fieldId]: value }),
+    [setValues],
+  );
+
   const resetCategory = useCallback(
     async (categoryId: SettingsCategoryId) => {
       const existingTimer = cooldownTimersRef.current.get(categoryId);
@@ -237,7 +248,9 @@ export function useSettings(): UseSettingsResult {
           if (!category) return prev;
           const defaults: SettingsValues = {};
           for (const field of category.fields) {
-            defaults[field.id] = field.default;
+            if (isValueField(field)) {
+              defaults[field.id] = field.default;
+            }
           }
           return { ...prev, values: { ...prev.values, [categoryId]: defaults } };
         });
@@ -270,8 +283,9 @@ export function useSettings(): UseSettingsResult {
       activeCategoryId,
       selectCategory,
       setValue,
+      setValues,
       resetCategory,
     }),
-    [mode, isService, state, activeCategoryId, selectCategory, setValue, resetCategory],
+    [mode, isService, state, activeCategoryId, selectCategory, setValue, setValues, resetCategory],
   );
 }

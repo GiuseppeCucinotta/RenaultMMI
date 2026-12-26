@@ -1,5 +1,16 @@
 import { ipcRenderer, contextBridge } from "electron";
 import type { SystemInfo } from "@shared/system-info";
+import type {
+  BrightnessResult,
+  GitApplyResult,
+  GitUpdateStatus,
+  HardwareInfo,
+  ServiceLifecycleSettings,
+  SystemAPI,
+  WifiActionResult,
+  WifiNetwork,
+  WifiStatus,
+} from "../src/types/system-api";
 
 interface IpcRendererLike {
   on(channel: string, listener: (event: Electron.IpcRendererEvent, ...args: unknown[]) => void): void;
@@ -100,6 +111,29 @@ contextBridge.exposeInMainWorld("entertainmentAudio", {
     return () => ipcRenderer.removeListener("entertainment:state-changed", listener);
   },
 });
+
+const systemAPI: SystemAPI = {
+  getHardwareInfo: (): Promise<HardwareInfo> =>
+    ipcRenderer.invoke("system:get-hardware-info") as Promise<HardwareInfo>,
+  checkUpdates: (): Promise<GitUpdateStatus> =>
+    ipcRenderer.invoke("system:check-updates") as Promise<GitUpdateStatus>,
+  applyUpdate: (): Promise<GitApplyResult> =>
+    ipcRenderer.invoke("system:apply-update") as Promise<GitApplyResult>,
+  getWifiStatus: (): Promise<WifiStatus> =>
+    ipcRenderer.invoke("system:wifi-status") as Promise<WifiStatus>,
+  scanWifi: (): Promise<WifiNetwork[]> =>
+    ipcRenderer.invoke("system:wifi-scan") as Promise<WifiNetwork[]>,
+  connectWifi: (ssid: string, password?: string): Promise<WifiActionResult> =>
+    ipcRenderer.invoke("system:wifi-connect", { ssid, password }) as Promise<WifiActionResult>,
+  disconnectWifi: (): Promise<WifiActionResult> =>
+    ipcRenderer.invoke("system:wifi-disconnect") as Promise<WifiActionResult>,
+  setBrightness: (percent: number): Promise<BrightnessResult> =>
+    ipcRenderer.invoke("system:set-brightness", { percent }) as Promise<BrightnessResult>,
+  applyServiceLifecycle: (settings: ServiceLifecycleSettings): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke("system:apply-service-lifecycle", settings) as Promise<{ ok: boolean }>,
+};
+
+contextBridge.exposeInMainWorld("systemAPI", systemAPI);
 
 contextBridge.exposeInMainWorld("debugAPI", {
   getSystemInfo: async (): Promise<SystemInfo> => {

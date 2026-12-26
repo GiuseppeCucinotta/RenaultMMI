@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 
 import carWireframe from "@/assets/modus_wireframe.png";
 import { useMaintenanceContext } from "@/context/maintenance";
+import { useSettingsContext } from "@/context/settings";
 import { getVehicle, shallowEqual, useVehicleSelector } from "@/hooks/useVehicle";
 import { useI18n } from "@/i18n";
 import { overdueCount } from "@/lib/car/maintenance";
@@ -15,6 +16,8 @@ import {
   vehicleScene,
   type VehicleState,
 } from "@/lib/car/vehicle";
+import { resolveCarQuality } from "@/lib/wireframe/quality";
+import type { RenderStyle } from "@/lib/wireframe/style";
 import { cn } from "@/lib/utils";
 
 import { CarRail } from "./CarRail";
@@ -79,7 +82,16 @@ export function CarView() {
   const { t } = useI18n();
   const car = useVehicleSelector(selectCarStage, sameCarStage);
   const maintenance = useMaintenanceContext();
+  const { values: settingsValues } = useSettingsContext();
   const [showing, setShowing] = useState<Showing>({ id: null, view: null });
+
+  const renderStyle: RenderStyle =
+    settingsValues.system?.carModelStyle === "solid" ? "solid" : "wireframe";
+  const quality = resolveCarQuality(
+    typeof settingsValues.system?.graphicsQuality === "string"
+      ? settingsValues.system.graphicsQuality
+      : import.meta.env.VITE_CAR_QUALITY,
+  );
 
   const section = activeSection(CAR_SECTIONS, showing.id);
   const rail = sectionRail(CAR_SECTIONS, showing.id, t);
@@ -130,6 +142,8 @@ export function CarView() {
             target={target}
             scene={scene}
             problems={problems}
+            quality={quality}
+            renderStyle={renderStyle}
             paused={!spec}
             label={t("car.stageAlt")}
             className="h-full w-full"

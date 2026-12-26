@@ -5,12 +5,13 @@
  * exactly the same rules (I4).
  */
 
-import type {
-  CategoryDef,
-  FieldDef,
-  FieldValue,
-  SettingsValues,
-  ShowWhen,
+import {
+  isValueField,
+  type CategoryDef,
+  type FieldDef,
+  type FieldValue,
+  type SettingsValues,
+  type ShowWhen,
 } from "./types.js";
 
 /** Epsilon for the stepper lattice check (floats accumulate tiny error). */
@@ -126,10 +127,11 @@ export function normalizeFieldValue(field: FieldDef, value: unknown): FieldValue
   throw new Error(`unsupported field kind for ${(field as FieldDef).id}`);
 }
 
-/** Normalised defaults for every field of a category. */
+/** Normalised defaults for every value-bearing field of a category. */
 export function fieldDefaults(category: CategoryDef): SettingsValues {
   const defaults: SettingsValues = {};
   for (const field of category.fields) {
+    if (!isValueField(field)) continue;
     defaults[field.id] = normalizeFieldValue(field, field.default);
   }
   return defaults;
@@ -147,7 +149,7 @@ export function assertValidField(field: FieldDef, category: CategoryDef): void {
   }
 
   if (field.showWhen) {
-    const referenced = category.fields.some(
+    const referenced = category.fields.find(
       (candidate) => candidate.id === field.showWhen?.field,
     );
     if (!referenced) {
@@ -157,6 +159,18 @@ export function assertValidField(field: FieldDef, category: CategoryDef): void {
         `field "${field.id}" in category "${category.id}" references unknown field "${field.showWhen.field}"`,
       );
     }
+    if (!isValueField(referenced)) {
+      throw new Error(
+        `field "${field.id}" in category "${category.id}" cannot gate on non-value field "${referenced.id}"`,
+      );
+    }
+  }
+
+  if (!isValueField(field)) {
+    if (typeof field.subpageId !== "string" || field.subpageId.trim().length === 0) {
+      throw new Error(`${describe(field)} requires a non-empty subpageId`);
+    }
+    return;
   }
 
   if (isSlider(field) || isStepper(field)) {

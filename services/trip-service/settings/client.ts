@@ -38,6 +38,7 @@ export const TRIP_CATEGORY = "trip";
 export const TRIP_SETTINGS_FIELDS = {
   consumptionUnit: "consumptionUnit",
   currency: "currency",
+  useHomeGeofence: "useHomeGeofence",
   homeGeofenceLat: "homeGeofenceLat",
   homeGeofenceLon: "homeGeofenceLon",
   homeGeofenceRadiusM: "homeGeofenceRadiusM",
@@ -73,6 +74,7 @@ export function preferencesFromValues(
   const radius = asNumber(values[TRIP_SETTINGS_FIELDS.homeGeofenceRadiusM]);
   const dwell = asNumber(values[TRIP_SETTINGS_FIELDS.stageDwellMinutes]);
   const layover = asNumber(values[TRIP_SETTINGS_FIELDS.layoverHours]);
+  const geofenceDisabled = values[TRIP_SETTINGS_FIELDS.useHomeGeofence] === false;
   const lat = asNumber(values[TRIP_SETTINGS_FIELDS.homeGeofenceLat]);
   const lon = asNumber(values[TRIP_SETTINGS_FIELDS.homeGeofenceLon]);
 
@@ -84,9 +86,9 @@ export function preferencesFromValues(
     currency: asString(values[TRIP_SETTINGS_FIELDS.currency]) ?? base.currency,
     // A zero coordinate is a real place (the Gulf of Guinea); only a *missing*
     // or non-numeric one falls back, otherwise "unset" and "0,0" are
-    // indistinguishable.
-    homeGeofenceLat: lat ?? base.homeGeofenceLat,
-    homeGeofenceLon: lon ?? base.homeGeofenceLon,
+    // indistinguishable. Explicit `useHomeGeofence: false` disables geofencing.
+    homeGeofenceLat: geofenceDisabled ? null : (lat ?? base.homeGeofenceLat),
+    homeGeofenceLon: geofenceDisabled ? null : (lon ?? base.homeGeofenceLon),
     homeGeofenceRadiusM: radius !== null && radius >= 0 ? radius : base.homeGeofenceRadiusM,
     stageDwellMinutes: dwell !== null && dwell > 0 ? dwell : base.stageDwellMinutes,
     layoverHours: layover !== null && layover > 0 ? layover : base.layoverHours,

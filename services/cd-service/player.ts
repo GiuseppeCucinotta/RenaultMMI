@@ -78,6 +78,7 @@ export class CdPlayer extends EventEmitter {
   private currentTimeSeconds = 0;
   private isPlaying = false;
   private volume = 83;
+  private audioFilter = "";
   private drive: DriveSnapshot = { device: null, hasMedia: false };
   /** Reloads the currently inserted disc (used after an mpv crash). */
   private reloadDisc: (() => Promise<void>) | null = null;
@@ -380,6 +381,18 @@ export class CdPlayer extends EventEmitter {
     this.emitState();
   }
 
+  async setAudioFilter(filter: string): Promise<void> {
+    if (filter === this.audioFilter) return;
+    this.audioFilter = filter;
+    const mpv = this.mpv;
+    if (!mpv?.isRunning()) return;
+    try {
+      await mpv.setProperty("af", filter);
+    } catch {
+      // filter unavailable on this mpv build — keep playback unaffected
+    }
+  }
+
   async quit(): Promise<void> {
     const mpv = this.mpv;
     this.mpv = null;
@@ -516,6 +529,9 @@ export class CdPlayer extends EventEmitter {
     if (this.mpv) return;
 
     this.mpvDevice = device;
+    const args = ["--no-video", `--volume=${this.volume}`];
+    if (this.audioFilter) args.push(`--af=${this.audioFilter}`);
+    if (device) args.push(`--cdda-device=${device}`, "--cdda-cdtext=yes");
     const mpv = this.createMpv(
       {
         binary: this.mpvBinary,
@@ -523,8 +539,7 @@ export class CdPlayer extends EventEmitter {
         time_update: 0.5,
         socket: mpvSocketPath("cd"),
       },
-      ["--no-video", `--volume=${this.volume}`]
-        .concat(device ? [`--cdda-device=${device}`, "--cdda-cdtext=yes"] : []),
+      args,
     );
     this.mpv = mpv;
 

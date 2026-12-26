@@ -1,6 +1,7 @@
 import { createReadStream, existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { AudioDspSettingsClient } from "../shared/audio-settings-client.js";
 import type { Logger } from "../shared/logger.js";
 import type { MpvFactory } from "../shared/mpv.js";
 import {
@@ -42,6 +43,7 @@ type PlaybackAction = (typeof PLAYBACK_ACTIONS)[number];
 export interface JukeboxServiceOptions {
   logger?: Logger;
   createMpv?: MpvFactory;
+  settingsBaseUrl?: string | null;
   settings?: Partial<ServiceSettings>;
   installProcessHandlers?: boolean;
 }
@@ -56,6 +58,7 @@ export interface JukeboxServiceOptions {
 export class JukeboxService extends BaseMediaService<JukeboxPlaybackState> {
   private readonly config: JukeboxConfig;
   private readonly player: JukeboxPlayer;
+  private readonly dspClient: AudioDspSettingsClient;
   private library: JukeboxLibrary | null = null;
 
   constructor(config: JukeboxConfig, options: JukeboxServiceOptions = {}) {
@@ -71,6 +74,13 @@ export class JukeboxService extends BaseMediaService<JukeboxPlaybackState> {
       createMpv: options.createMpv,
     });
     this.player.on("state", () => this.broadcast());
+    this.dspClient = new AudioDspSettingsClient({
+      baseUrl: options.settingsBaseUrl,
+      logger: this.logger,
+      onFilterChange: (filter) => {
+        void this.player.setAudioFilter(filter);
+      },
+    });
   }
 
   protected getState(): JukeboxPlaybackState {
@@ -80,6 +90,7 @@ export class JukeboxService extends BaseMediaService<JukeboxPlaybackState> {
   protected async onStart(): Promise<void> {
     this.library = await loadLibrary(this.config.libraryPath);
     this.player.setLibrary(this.library);
+    this.dspClient.start();
     try {
       await this.player.start();
       this.logger.log(`music root: ${this.config.musicRoot}`);
@@ -92,11 +103,13 @@ export class JukeboxService extends BaseMediaService<JukeboxPlaybackState> {
   }
 
   protected async onStop(): Promise<void> {
+    this.dspClient.stop();
     await this.player.stop();
   }
 
   /** Frees the mpv process; the album/track/position stay in RAM. */
   protected async onSuspend(): Promise<void> {
+    this.dspClient.stop();
     const snapshot = await this.player.suspend();
     if (snapshot) {
       this.logger.log(
@@ -106,6 +119,7 @@ export class JukeboxService extends BaseMediaService<JukeboxPlaybackState> {
   }
 
   protected async onResume(): Promise<void> {
+    this.dspClient.start();
     const restored = await this.player.resume();
     if (!restored) this.logger.log("nothing to restore (no album was loaded)");
   }

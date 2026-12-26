@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { useSettingsContext } from "@/context/settings";
 import { useEntertainmentVolume } from "@/hooks/useEntertainmentVolume";
 import {
   ENTERTAINMENT_VOLUME_MAX,
@@ -22,9 +23,16 @@ interface VolumeIndicatorProps {
  */
 export function VolumeIndicator({ suppressed = false }: VolumeIndicatorProps) {
   const { volume } = useEntertainmentVolume();
+  const { values: settingsValues } = useSettingsContext();
   const [visible, setVisible] = useState(false);
   const previousVolumeRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
+
+  const rawDurationSec = Number(settingsValues.display?.osdDurationSec);
+  const hideDelayMs =
+    Number.isFinite(rawDurationSec) && rawDurationSec > 0
+      ? rawDurationSec * 1000
+      : VOLUME_OSD_HIDE_DELAY_MS;
 
   useEffect(() => {
     if (previousVolumeRef.current === null) {
@@ -39,9 +47,9 @@ export function VolumeIndicator({ suppressed = false }: VolumeIndicatorProps) {
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     hideTimerRef.current = window.setTimeout(
       () => setVisible(false),
-      VOLUME_OSD_HIDE_DELAY_MS,
+      hideDelayMs,
     );
-  }, [volume, suppressed]);
+  }, [volume, suppressed, hideDelayMs]);
 
   // A call taking over hides a pending overlay for good, not just until it ends.
   useEffect(() => {

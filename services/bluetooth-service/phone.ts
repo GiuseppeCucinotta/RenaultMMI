@@ -22,6 +22,11 @@ import { PhonebookStore } from "./phonebook/store.js";
 import type { AgentPort, BluezPort } from "./ports.js";
 import { capabilitiesOf, classifyDeviceKind, isPhoneCandidate } from "./devices.js";
 import {
+  DEFAULT_CONNECTIVITY_PREFS,
+  type ConnectivityPreferences,
+  type ConnectivityPrefsPort,
+} from "./settings-client.js";
+import {
   IDLE_BLUETOOTH_STATE,
   IDLE_RECONNECT,
   NO_ADAPTER,
@@ -70,6 +75,8 @@ export interface PhoneManagerOptions {
   phonebookPort?: PhonebookPort | null;
   /** Reconnect the last phone at start (default true). Tests turn it off. */
   autoReconnect?: boolean;
+  /** Live runtime connectivity preferences from `settings-service`. */
+  preferences?: ConnectivityPrefsPort;
 }
 
 /**
@@ -95,7 +102,11 @@ export class PhoneManager extends EventEmitter {
   /** The PBAP client this manager created (and so must close), if any. */
   private readonly pbap: PbapClient | null;
   private readonly logger: Logger;
-  private readonly showAllDevices: boolean;
+  /** Env/option override (`BLUETOOTH_SHOW_ALL_DEVICES=1`): stays true regardless of settings. */
+  private readonly forceShowAllDevices: boolean;
+  private showAllDevices: boolean;
+  private autoReconnectEnabled: boolean;
+  private unsubscribePrefs: (() => void) | null = null;
 
   private available = false;
   private state: BluetoothState = { ...IDLE_BLUETOOTH_STATE };
@@ -114,10 +125,16 @@ export class PhoneManager extends EventEmitter {
   constructor(options: PhoneManagerOptions) {
     super();
     this.logger = options.logger ?? defaultLogger;
-    this.showAllDevices = options.showAllDevices ?? options.config.showAllDevices;
+    const initialPrefs = options.preferences?.get() ?? DEFAULT_CONNECTIVITY_PREFS;
+    this.forceShowAllDevices = Boolean(options.showAllDevices ?? options.config.showAllDevices);
+    this.showAllDevices = this.forceShowAllDevices || initialPrefs.showAllDevices;
+    this.autoReconnectEnabled = (options.autoReconnect ?? true) && initialPrefs.autoReconnect;
     // The concrete client satisfies the port structurally; the cast keeps the
     // constructor accepting both without leaking BlueZClient's wider surface.
     this.bluez = options.bluez ?? (new BlueZClient({ showAllDevices: this.showAllDevices }) as BluezPort);
+    if (options.bluez && this.showAllDevices) {
+      this.bluez.setShowAllDevices(true);
+    }
     this.agent = options.agent ?? (new PairingAgent() as AgentPort);
     const makeArtwork =
       options.artworkFactory ??
@@ -159,6 +176,7 @@ export class PhoneManager extends EventEmitter {
     this.phonebook = new PhonebookManager({
       store: this.phonebookStore,
       port: options.phonebookPort === undefined ? this.pbap : options.phonebookPort,
+      autoSync: initialPrefs.autoSyncPhonebook,
       logger: this.logger,
     });
     this.phonebook.on("state", () => this.publish());
@@ -175,9 +193,15 @@ export class PhoneManager extends EventEmitter {
         : new AutoReconnect({
             bluez: this.bluez,
             lastConnected: () => this.phonebookStore.lastConnected(),
+            enabled: this.autoReconnectEnabled,
             logger: this.logger,
           });
     this.reconnect?.on("state", () => this.publish());
+    if (options.preferences) {
+      this.unsubscribePrefs = options.preferences.subscribe((prefs) =>
+        this.applyPreferences(prefs),
+      );
+    }
 
     this.bluez.on("changed", () => this.onBluezChanged());
     this.bluez.on("device-connected", () => void this.onPrimaryConnected());
@@ -215,6 +239,8 @@ export class PhoneManager extends EventEmitter {
   async stop(): Promise<void> {
     this.running = false;
     this.reconnectStarted = false;
+    this.unsubscribePrefs?.();
+    this.unsubscribePrefs = null;
     this.reconnect?.stop();
     this.media.stopTick();
     await this.agent.unregister();
@@ -398,6 +424,24 @@ export class PhoneManager extends EventEmitter {
     }
   }
 
+  /** Applies live connectivity preferences from `settings-service`. */
+  applyPreferences(prefs: ConnectivityPreferences): void {
+    this.autoReconnectEnabled = prefs.autoReconnect;
+    this.reconnect?.setEnabled(prefs.autoReconnect);
+    if (prefs.autoReconnect) {
+      this.maybeStartReconnect();
+    }
+
+    this.phonebook.setAutoSync(prefs.autoSyncPhonebook);
+
+    const nextShowAll = this.forceShowAllDevices || prefs.showAllDevices;
+    if (nextShowAll !== this.showAllDevices) {
+      this.showAllDevices = nextShowAll;
+      this.bluez.setShowAllDevices(nextShowAll);
+      this.publish();
+    }
+  }
+
   /* -------------------------------- internals ------------------------------ */
 
   /**
@@ -406,7 +450,15 @@ export class PhoneManager extends EventEmitter {
    * the first "changed" after it), once per service start.
    */
   private maybeStartReconnect(): void {
-    if (!this.reconnect || !this.running || this.reconnectStarted || !this.bluez.isAvailable()) return;
+    if (
+      !this.reconnect ||
+      !this.autoReconnectEnabled ||
+      !this.running ||
+      this.reconnectStarted ||
+      !this.bluez.isAvailable()
+    ) {
+      return;
+    }
     this.reconnectStarted = true;
     this.reconnect.start().catch((error: unknown) => this.logger.warn(`auto-reconnect failed: ${errorMessage(error)}`));
   }

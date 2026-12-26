@@ -16,6 +16,8 @@ export interface AutoReconnectOptions {
   primaryWindowMs?: number;
   retryEveryMs?: number;
   fallbackWindowMs?: number;
+  /** Whether auto-reconnect is allowed to run (default true). */
+  enabled?: boolean;
   logger?: Logger;
 }
 
@@ -44,6 +46,7 @@ export class AutoReconnect extends EventEmitter {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private listening = false;
+  private enabled: boolean;
   /** Bumped by every start()/stop(); an async step that sees a change bails out. */
   private generation = 0;
 
@@ -54,7 +57,17 @@ export class AutoReconnect extends EventEmitter {
     this.primaryWindowMs = options.primaryWindowMs ?? 30_000;
     this.retryEveryMs = options.retryEveryMs ?? 5_000;
     this.fallbackWindowMs = options.fallbackWindowMs ?? 10_000;
+    this.enabled = options.enabled ?? true;
     this.logger = options.logger ?? defaultLogger;
+  }
+
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    if (!enabled) this.stop();
   }
 
   getState(): ReconnectState {
@@ -63,6 +76,7 @@ export class AutoReconnect extends EventEmitter {
 
   async start(): Promise<void> {
     this.stop();
+    if (!this.enabled) return;
     const generation = this.generation;
     this.pending = false;
     if (!this.listening) {

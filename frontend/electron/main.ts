@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { createUdpProbe } from './udp-probe'
@@ -8,8 +9,10 @@ import { watchDevArtifacts } from './dev-watch'
 import {
   createHttpPlaybackPort,
   EntertainmentVolumeController,
+  resolveStartupVolume,
   type EntertainmentVolumeState,
 } from './entertainment-audio'
+import { applyServiceLifecycle, registerSystemIpc, type ServicePortsMap } from './system-api'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -51,6 +54,15 @@ const TRIP_PORT = process.env.TRIP_PORT ?? '4500'
 const TRIP_DB_PATH = process.env.TRIP_DB_PATH
 const VEHICLE_PORT = process.env.VEHICLE_PORT ?? '4600'
 const VEHICLE_UDP_PORT = process.env.VEHICLE_UDP_PORT ?? '4000'
+const REPO_ROOT = process.env.RENAULT_MMI_REPO_ROOT ?? path.resolve(process.env.APP_ROOT, '..')
+const SERVICE_PORTS: ServicePortsMap = {
+  jukebox: Number(JUKEBOX_PORT),
+  bluetooth: Number(BLUETOOTH_PORT),
+  cd: Number(CD_PORT),
+  settings: Number(SETTINGS_PORT),
+  trip: Number(TRIP_PORT),
+  vehicle: Number(VEHICLE_PORT),
+}
 /**
  * Development mode. Declared here, with the other constants, because
  * `startTripService` reads it — a `const` referenced from a function that runs
@@ -110,17 +122,163 @@ const entertainment = new EntertainmentVolumeController({
   },
 })
 
+let startupHydrated = false
+let userModifiedVolume = false
+let userModifiedSource = false
+let pendingSavedVolume: number | null = null
+let saveVolumeTimer: NodeJS.Timeout | null = null
+
+function entertainmentStorePath(): string {
+  return path.join(app.getPath('userData'), 'entertainment.json')
+}
+
+function readPersistedVolume(): number | null {
+  try {
+    const raw = readFileSync(entertainmentStorePath(), 'utf8')
+    const parsed = JSON.parse(raw) as { volume?: unknown }
+    return typeof parsed?.volume === 'number' && Number.isFinite(parsed.volume)
+      ? parsed.volume
+      : null
+  } catch {
+    return null
+  }
+}
+
+async function writePersistedVolume(volume: number): Promise<void> {
+  const target = entertainmentStorePath()
+  const tmp = `${target}.tmp`
+  try {
+    await mkdir(path.dirname(target), { recursive: true })
+    await writeFile(tmp, JSON.stringify({ volume }) + '\n', 'utf8')
+    await rename(tmp, target)
+  } catch (error) {
+    console.error('[entertainment] failed to persist volume:', error instanceof Error ? error.message : error)
+  }
+}
+
+function scheduleSaveEntertainmentVolume(volume: number): void {
+  pendingSavedVolume = volume
+  if (saveVolumeTimer) clearTimeout(saveVolumeTimer)
+  saveVolumeTimer = setTimeout(() => {
+    saveVolumeTimer = null
+    const next = pendingSavedVolume
+    pendingSavedVolume = null
+    if (next !== null) void writePersistedVolume(next)
+  }, 400)
+  saveVolumeTimer.unref()
+}
+
+function flushEntertainmentVolume(): void {
+  if (saveVolumeTimer) {
+    clearTimeout(saveVolumeTimer)
+    saveVolumeTimer = null
+  }
+  if (pendingSavedVolume === null) return
+  const volume = pendingSavedVolume
+  pendingSavedVolume = null
+  try {
+    const target = entertainmentStorePath()
+    const tmp = `${target}.tmp`
+    mkdirSync(path.dirname(target), { recursive: true })
+    writeFileSync(tmp, JSON.stringify({ volume }) + '\n', 'utf8')
+    renameSync(tmp, target)
+  } catch {
+    // Best effort on shutdown
+  }
+}
+
+async function fetchSettingsCategoryValues(
+  categoryId: string,
+): Promise<Record<string, unknown> | null> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 1500)
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${SETTINGS_PORT}/api/values/${encodeURIComponent(categoryId)}`,
+      { signal: controller.signal },
+    )
+    if (!response.ok) return null
+    const body = (await response.json()) as { values?: unknown }
+    if (body && typeof body.values === 'object' && body.values !== null && !Array.isArray(body.values)) {
+      return body.values as Record<string, unknown>
+    }
+    return null
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function hydrateFromSettingsService(): Promise<void> {
+  const lastVolume = readPersistedVolume()
+  let audioValues: Record<string, unknown> | null = null
+  let systemValues: Record<string, unknown> | null = null
+
+  const maxAttempts = 15
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (quitting) return
+    const [audio, system] = await Promise.all([
+      fetchSettingsCategoryValues('audio'),
+      fetchSettingsCategoryValues('system'),
+    ])
+    if (audio || system) {
+      audioValues = audio
+      systemValues = system
+      break
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400))
+  }
+
+  if (quitting) return
+
+  const mode = audioValues?.startupVolumeMode === 'limit' ? 'limit' : 'remember'
+  const rawMax = Number(audioValues?.startupMaxVolume)
+  const maxVolume = Number.isFinite(rawMax) ? rawMax : 25
+  const defaultSource =
+    typeof audioValues?.defaultSource === 'string' && audioValues.defaultSource.trim().length > 0
+      ? audioValues.defaultSource.trim()
+      : undefined
+  const targetVolume = resolveStartupVolume(lastVolume, { mode, maxVolume })
+
+  try {
+    await entertainment.configureStartup({
+      defaultSourceId: userModifiedSource ? undefined : defaultSource,
+      volume: userModifiedVolume ? undefined : targetVolume,
+    })
+  } catch (error) {
+    console.error('[entertainment] startup policy failed:', error instanceof Error ? error.message : error)
+  }
+
+  if (systemValues && ('autoSuspend' in systemValues || 'idleTimeoutMs' in systemValues)) {
+    const autoSuspend =
+      typeof systemValues.autoSuspend === 'boolean' ? systemValues.autoSuspend : true
+    const rawIdle = Number(systemValues.idleTimeoutMs)
+    const idleTimeoutMs = Number.isFinite(rawIdle) ? Math.max(0, Math.round(rawIdle)) : 60_000
+    await applyServiceLifecycle(SERVICE_PORTS, { autoSuspend, idleTimeoutMs })
+  }
+
+  startupHydrated = true
+}
+
 function broadcastEntertainmentState(state: EntertainmentVolumeState) {
   win?.webContents.send('entertainment:state-changed', state)
   debugWin?.webContents.send('entertainment:state-changed', state)
 }
-entertainment.on('state', broadcastEntertainmentState)
+entertainment.on('state', (state) => {
+  broadcastEntertainmentState(state)
+  if (startupHydrated || userModifiedVolume) {
+    scheduleSaveEntertainmentVolume(state.volume)
+  }
+})
 
 ipcMain.handle('entertainment:get-state', () => entertainment.getState())
 
 ipcMain.handle('entertainment:set-volume', (_event, payload: { volume?: unknown }) => {
   const volume = Number(payload?.volume)
-  return Number.isFinite(volume) ? entertainment.setVolume(volume) : entertainment.getState()
+  if (!Number.isFinite(volume)) return entertainment.getState()
+  userModifiedVolume = true
+  return entertainment.setVolume(volume)
 })
 
 async function postSuspended(port: string, suspended: boolean): Promise<void> {
@@ -169,12 +327,22 @@ ipcMain.handle('entertainment:set-interrupted', (_event, payload: { active?: unk
 
 ipcMain.handle('entertainment:step-volume', (_event, payload: { delta?: unknown }) => {
   const delta = Number(payload?.delta)
-  return Number.isFinite(delta) ? entertainment.stepVolume(delta) : entertainment.getState()
+  if (!Number.isFinite(delta)) return entertainment.getState()
+  userModifiedVolume = true
+  return entertainment.stepVolume(delta)
 })
 
 ipcMain.handle('entertainment:set-source', (_event, payload: { sourceId?: unknown }) => {
   const sourceId = typeof payload?.sourceId === 'string' ? payload.sourceId : ''
-  return sourceId ? entertainment.setActiveSource(sourceId) : entertainment.getState()
+  if (!sourceId) return entertainment.getState()
+  userModifiedSource = true
+  return entertainment.setActiveSource(sourceId)
+})
+
+registerSystemIpc(ipcMain, {
+  repoRoot: REPO_ROOT,
+  servicePorts: SERVICE_PORTS,
+  getAppVersion: () => app.getVersion(),
 })
 
 ipcMain.handle('get-app-info', () => ({
@@ -636,6 +804,7 @@ app.whenReady().then(() => {
   startSettingsService()
   startVehicleService()
   startTripService()
+  void hydrateFromSettingsService()
   watchDevBundles()
   createWindow()
 })
@@ -643,6 +812,7 @@ app.whenReady().then(() => {
 app.on('will-quit', () => {
   // Stops a spawn retry from resurrecting a service during shutdown.
   quitting = true
+  flushEntertainmentVolume()
   stopJukeboxService()
   stopBluetoothService()
   stopCdService()

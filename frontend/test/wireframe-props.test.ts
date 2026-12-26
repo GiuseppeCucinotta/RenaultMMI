@@ -128,13 +128,25 @@ describe("the small models: every one builds, moves and stays in its frame", () 
 });
 
 describe("the models the settings ask for", () => {
-  test("every category of the service names a model the renderer has", () => {
+  test("every category and group of the service names a model the renderer has", () => {
     for (const category of [audioCategory, connectivityCategory, displayCategory, systemCategory, tripCategory, vehicleCategory]) {
       assert.ok(isModelId(category.artwork), `${category.id}: artwork "${String(category.artwork)}" is not a model`);
+      for (const group of category.groups ?? []) {
+        if (group.artwork !== undefined) {
+          assert.ok(isModelId(group.artwork), `${category.id}.${group.id}: artwork "${String(group.artwork)}" is not a model`);
+        }
+      }
     }
   });
 
-  test("so does every category of the browser mock", () => {
-    for (const category of MOCK_SETTINGS_STATE.categories) assert.ok(isModelId(category.artwork), category.id);
+  test("so does every category and group of the browser mock", () => {
+    for (const category of MOCK_SETTINGS_STATE.categories) {
+      assert.ok(isModelId(category.artwork), category.id);
+      for (const group of category.groups ?? []) {
+        if (group.artwork !== undefined) {
+          assert.ok(isModelId(group.artwork), `${category.id}.${group.id}`);
+        }
+      }
+    }
   });
 });

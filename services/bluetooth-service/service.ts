@@ -18,6 +18,11 @@ import {
 import type { BluetoothConfig } from "./config.js";
 import { logger as defaultLogger } from "./logger.js";
 import { PhoneManager, type PhoneAction } from "./phone.js";
+import {
+  HttpConnectivityPrefsClient,
+  resolveSettingsBaseUrl,
+  type ConnectivityPrefsPort,
+} from "./settings-client.js";
 import type {
   BluetoothMedia,
   BluetoothPairing,
@@ -56,6 +61,10 @@ export interface BluetoothServiceOptions {
   installProcessHandlers?: boolean;
   /** Injected for tests; defaults to a real BlueZ-backed manager. */
   manager?: PhoneManager;
+  /** Base URL for `settings-service`; pass `null` to disable HTTP polling. */
+  settingsBaseUrl?: string | null;
+  /** Injected connectivity preferences provider (for tests). */
+  preferences?: ConnectivityPrefsPort;
 }
 
 /**
@@ -71,12 +80,15 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
   private readonly manager: PhoneManager;
   private readonly artworkDir: string;
   private readonly devTelephony: boolean;
+  private readonly settingsClient: HttpConnectivityPrefsClient | null;
+  private unsubscribePrefs: (() => void) | null = null;
 
   constructor(config: BluetoothConfig, options: BluetoothServiceOptions = {}) {
+    const logger = options.logger ?? defaultLogger;
     super({
       name: "bluetooth",
       port: config.port,
-      logger: options.logger ?? defaultLogger,
+      logger,
       settings: options.settings,
       installProcessHandlers: options.installProcessHandlers,
       logRequests: true,
@@ -84,9 +96,33 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
 
     this.artworkDir = config.artworkDir;
     this.devTelephony = config.devTelephony;
-    this.manager =
-      options.manager ??
-      new PhoneManager({ config, logger: options.logger ?? defaultLogger });
+
+    let preferences: ConnectivityPrefsPort | undefined = options.preferences;
+    if (!preferences && options.settingsBaseUrl !== null && (options.settingsBaseUrl !== undefined || !options.manager)) {
+      this.settingsClient = new HttpConnectivityPrefsClient({
+        baseUrl: options.settingsBaseUrl ?? resolveSettingsBaseUrl(),
+        logger,
+      });
+      preferences = this.settingsClient;
+    } else {
+      this.settingsClient = null;
+    }
+
+    if (options.manager) {
+      this.manager = options.manager;
+      if (preferences) {
+        this.manager.applyPreferences(preferences.get());
+        this.unsubscribePrefs = preferences.subscribe((prefs) =>
+          this.manager.applyPreferences(prefs),
+        );
+      }
+    } else {
+      this.manager = new PhoneManager({
+        config,
+        logger,
+        ...(preferences ? { preferences } : {}),
+      });
+    }
     this.manager.on("state", () => this.broadcast());
   }
 
@@ -97,11 +133,16 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
   }
 
   protected async onStart(): Promise<void> {
+    this.settingsClient?.start();
     await this.manager.start();
   }
 
   protected async onStop(): Promise<void> {
+    this.settingsClient?.stop();
+    this.unsubscribePrefs?.();
+    this.unsubscribePrefs = null;
     await this.manager.stop();
+    this.settingsClient?.dispose();
   }
 
   protected async onSuspend(): Promise<void> {

@@ -4,12 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { createSilentLogger, type Logger } from "../shared/logger.js";
-import { audioCategory } from "../settings-service/categories/audio.js";
-import { connectivityCategory } from "../settings-service/categories/connectivity.js";
-import { vehicleCategory } from "../settings-service/categories/vehicle.js";
 import { createRegistry, type SettingsRegistry } from "../settings-service/registry.js";
 import { SettingsStore } from "../settings-service/store.js";
-import type { SettingsCategoryId, SettingsValues } from "../settings-service/types.js";
+import type { CategoryDef, SettingsCategoryId, SettingsValues } from "../settings-service/types.js";
 import { sleep } from "./support.js";
 
 /* -------------------------------------------------------------------------- */
@@ -17,11 +14,68 @@ import { sleep } from "./support.js";
 /* module involved)                                                            */
 /* -------------------------------------------------------------------------- */
 
+const storeVehicleFixture: CategoryDef = {
+  id: "vehicle",
+  labelKey: "settings.category.vehicle.label",
+  titleKey: "settings.category.vehicle.title",
+  icon: { kind: "lucide", name: "car" },
+  fields: [
+    {
+      id: "demoToggle",
+      kind: "toggle",
+      labelKey: "settings.vehicle.demoToggle.label",
+      default: true,
+    },
+  ],
+};
+
+const storeAudioFixture: CategoryDef = {
+  id: "audio",
+  labelKey: "settings.category.audio.label",
+  titleKey: "settings.category.audio.title",
+  icon: { kind: "lucide", name: "volume-2" },
+  fields: [
+    {
+      id: "demoLevel",
+      kind: "slider",
+      labelKey: "settings.audio.demoLevel.label",
+      default: 5,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+  ],
+};
+
+const storeConnectivityFixture: CategoryDef = {
+  id: "connectivity",
+  labelKey: "settings.category.connectivity.label",
+  titleKey: "settings.category.connectivity.title",
+  icon: { kind: "lucide", name: "bluetooth" },
+  fields: [
+    {
+      id: "demoToggle",
+      kind: "toggle",
+      labelKey: "settings.connectivity.demoToggle.label",
+      default: false,
+    },
+    {
+      id: "demoRetries",
+      kind: "stepper",
+      labelKey: "settings.connectivity.demoRetries.label",
+      default: 2,
+      min: 1,
+      max: 5,
+      step: 1,
+    },
+  ],
+};
+
 const registry: SettingsRegistry = createRegistry(
   [
-    vehicleCategory, // toggle, default true
-    audioCategory, // slider 0..10 step 1, default 5
-    connectivityCategory, // toggle false + stepper 1..5 step 1 default 2
+    storeVehicleFixture, // toggle, default true
+    storeAudioFixture, // slider 0..10 step 1, default 5
+    storeConnectivityFixture, // toggle false + stepper 1..5 step 1 default 2
   ],
   ["vehicle", "audio", "connectivity"],
 );

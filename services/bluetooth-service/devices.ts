@@ -42,6 +42,25 @@ const AUDIO_UUIDS = new Set([UUID_A2DP_SOURCE, UUID_A2DP_SINK]);
 const REMOTE_CONTROL_UUIDS = new Set([UUID_AVRCP, UUID_AVRCP_TARGET]);
 const HANDS_FREE_UUIDS = new Set([UUID_HANDSFREE, UUID_HANDSFREE_AG, UUID_PHONEBOOK_ACCESS, UUID_MESSAGE_ACCESS]);
 
+/**
+ * UUIDs that identify the *phone* (server / audio-gateway) role, as opposed to
+ * speakers, Echo/Alexa devices, headphones, or car kits (`UUID_A2DP_SINK`,
+ * `UUID_HANDSFREE` / `0x111e`).
+ */
+export const PHONE_ROLE_UUIDS = new Set([
+  UUID_HANDSFREE_AG,
+  UUID_PHONEBOOK_ACCESS,
+  UUID_MESSAGE_ACCESS,
+]);
+
+/** CoD major classes that are explicitly not phones and must never pass the phone filter. */
+const NON_PHONE_MAJORS = new Set([
+  MAJOR_AUDIO_VIDEO,
+  MAJOR_COMPUTER,
+  MAJOR_PERIPHERAL,
+  MAJOR_IMAGING,
+]);
+
 /** Events the service cares about in Device1 properties. */
 export interface BluezDeviceSnapshot {
   path: string;
@@ -107,7 +126,7 @@ export interface DeviceCapabilityInput {
 }
 
 export function capabilitiesOf(input: DeviceCapabilityInput): BluetoothCapabilities {
-  const uuids = new Set(input.uuids);
+  const uuids = new Set(input.uuids.map((uuid) => uuid.toLowerCase()));
   const major = majorClass(input.classOfDevice);
   const serviceAudio = ((input.classOfDevice ?? 0) & SERVICE_BIT_AUDIO) !== 0;
   const serviceTelephony = ((input.classOfDevice ?? 0) & SERVICE_BIT_TELEPHONY) !== 0;
@@ -134,10 +153,12 @@ export interface PhoneListFilterOptions {
  * Whether a device belongs in the "connect your phone" list.
  *
  * Paired devices are always listed — hiding something the user already paired
- * would make it impossible to reconnect or forget. Unpaired devices must look
- * like a phone or carry a telephony/audio service bit; the `showAll` escape
- * hatch exists because a phone that hides its class would otherwise be
- * invisible with no way to recover from the UI.
+ * would make it impossible to reconnect or forget. Unpaired devices must be
+ * phones (`MAJOR_PHONE`) or, when CoD is absent/unclassified, advertise a
+ * genuine phone-role profile (`HFP-AG`, `PBAP`, `MAP`, or `A2DP Source`
+ * without sink/handsfree client roles). Explicit non-phone major classes
+ * (speakers/Alexa/headsets, computers, peripherals, imaging) are strictly
+ * rejected unless `showAll` is enabled.
  */
 export function isPhoneCandidate(
   device: BluezDeviceSnapshot,
@@ -146,15 +167,20 @@ export function isPhoneCandidate(
   if (device.blocked) return false;
   if (device.paired) return true;
   if (options.showAll) return device.name !== null || device.alias !== "";
-  const kind = classifyDeviceKind(device.classOfDevice);
-  if (kind === "phone") return true;
-  const caps = capabilitiesOf({
-    uuids: device.uuids,
-    classOfDevice: device.classOfDevice,
-    batteryPercent: null,
-    hasMediaPlayer: false,
-  });
-  return caps.handsFree || caps.audio;
+
+  const major = majorClass(device.classOfDevice);
+  if (major === MAJOR_PHONE) return true;
+  if (major !== null && NON_PHONE_MAJORS.has(major)) return false;
+
+  const uuids = new Set(device.uuids.map((uuid) => uuid.toLowerCase()));
+  for (const uuid of PHONE_ROLE_UUIDS) {
+    if (uuids.has(uuid)) return true;
+  }
+  return (
+    uuids.has(UUID_A2DP_SOURCE) &&
+    !uuids.has(UUID_A2DP_SINK) &&
+    !uuids.has(UUID_HANDSFREE)
+  );
 }
 
 /** BlueZ `Adapter1` properties, narrowed to what the service exposes. */

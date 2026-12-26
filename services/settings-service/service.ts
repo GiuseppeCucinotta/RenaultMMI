@@ -30,7 +30,12 @@ import type { SettingsConfig } from "./config.js";
 import { fieldDefaults, normalizeFieldValue } from "./fields.js";
 import { createRegistry, type SettingsRegistry } from "./registry.js";
 import { SettingsStore } from "./store.js";
-import type { CategoryDef, SettingsState, SettingsValues } from "./types.js";
+import {
+  isValueField,
+  type CategoryDef,
+  type SettingsState,
+  type SettingsValues,
+} from "./types.js";
 
 export interface SettingsServiceOptions {
   logger?: Logger;
@@ -169,6 +174,9 @@ export class SettingsService extends BaseMediaService<SettingsState> {
     for (const [fieldId, raw] of Object.entries(patch)) {
       const field = category.fields.find((candidate) => candidate.id === fieldId);
       if (!field) throw new HttpError(400, `unknown setting "${fieldId}"`);
+      if (!isValueField(field)) {
+        throw new HttpError(400, `setting "${fieldId}" is a subpage and cannot be written`);
+      }
       if (field.readOnly) throw new HttpError(400, `setting "${fieldId}" is read-only`);
       try {
         merged[fieldId] = normalizeFieldValue(field, raw);
@@ -235,6 +243,7 @@ export class SettingsService extends BaseMediaService<SettingsState> {
   private normalizeAll(category: CategoryDef, values: SettingsValues): SettingsValues {
     const normalized: SettingsValues = {};
     for (const field of category.fields) {
+      if (!isValueField(field)) continue;
       const current = field.id in values ? values[field.id] : field.default;
       try {
         normalized[field.id] = normalizeFieldValue(field, current);

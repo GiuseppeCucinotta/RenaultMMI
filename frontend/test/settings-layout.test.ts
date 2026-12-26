@@ -4,6 +4,7 @@ import {
   formatNumericValue,
   isFieldVisible,
   planCategories,
+  resolveScrollActiveArtwork,
   stepNumericValue,
   type Translate,
 } from "@/lib/settings-layout";
@@ -454,4 +455,133 @@ test("stepNumericValue and formatNumericValue avoid IEEE-754 drift on decimal st
   assert.equal(formatNumericValue(44.647, 0.0001, "°N"), "44.6470 °N");
   assert.equal(formatNumericValue(200, 50, "m"), "200 m");
   assert.equal(formatNumericValue(5, 1), "5");
+});
+
+test("fields scoped to a subpage are omitted from the top-level category plan", () => {
+  const visible = toggle("topLevel");
+  const scoped = toggle("insideSubpage", { subpage: "audio-dsp" });
+  const plan = planCategories(
+    [category({ fields: [visible, scoped] })],
+    "alpha",
+    {},
+    identityT,
+  );
+  assert.deepEqual(
+    plan.active!.groups.flatMap((group) => group.fields.map((entry) => entry.field.id)),
+    ["topLevel"],
+  );
+});
+
+/* ----------------------- subpages & scroll artwork ------------------------- */
+
+test("subpage fields plan with subpageId, resolved badge, no value, and honor showWhen", () => {
+  const gate = toggle("advancedEnabled");
+  const subpage: FieldDef = {
+    id: "audioAdvanced",
+    kind: "subpage",
+    labelKey: "settings.test.audioAdvanced.label",
+    helpKey: "settings.test.audioAdvanced.help",
+    subpageId: "audio.advanced",
+    badgeKey: "settings.test.audioAdvanced.badge",
+    showWhen: { field: "advancedEnabled", equals: true },
+  };
+  const plainSubpage: FieldDef = {
+    id: "systemInfo",
+    kind: "subpage",
+    labelKey: "settings.test.systemInfo.label",
+    subpageId: "system.info",
+  };
+
+  const t = dictionaryT({
+    "settings.test.audioAdvanced.label": "Audio DSP",
+    "settings.test.audioAdvanced.badge": "Soon",
+  });
+
+  const hidden = planCategories(
+    [category({ fields: [gate, subpage, plainSubpage] })],
+    "alpha",
+    { alpha: { advancedEnabled: false } },
+    t,
+  );
+  assert.deepEqual(
+    hidden.active!.groups[0].fields.map((entry) => entry.field.id),
+    ["advancedEnabled", "systemInfo"],
+  );
+
+  const visible = planCategories(
+    [category({ fields: [gate, subpage, plainSubpage] })],
+    "alpha",
+    { alpha: { advancedEnabled: true } },
+    t,
+  );
+  const plannedAdvanced = visible.active!.groups[0].fields.find(
+    (entry) => entry.field.id === "audioAdvanced",
+  );
+  assert.ok(plannedAdvanced);
+  assert.equal("value" in plannedAdvanced, false);
+  assert.equal(plannedAdvanced.subpageId, "audio.advanced");
+  assert.equal(plannedAdvanced.label, "Audio DSP");
+  assert.equal(plannedAdvanced.badge, "Soon");
+
+  const plannedPlain = visible.active!.groups[0].fields.find(
+    (entry) => entry.field.id === "systemInfo",
+  );
+  assert.ok(plannedPlain);
+  assert.equal(plannedPlain.subpageId, "system.info");
+  assert.equal(plannedPlain.badge, undefined);
+});
+
+test("group artwork propagates onto PlannedGroup and is omitted when unset", () => {
+  const first = toggle("first");
+  const second = toggle("second");
+
+  const plan = planCategories(
+    [
+      category({
+        artwork: "speaker",
+        fields: [first, second],
+        groups: [
+          { id: "g1", artwork: "radio", fields: [first] },
+          { id: "g2", fields: [second] },
+        ],
+      }),
+    ],
+    "alpha",
+    {},
+    identityT,
+  );
+
+  assert.equal(plan.active!.groups[0].artwork, "radio");
+  assert.equal("artwork" in plan.active!.groups[1], false);
+});
+
+test("resolveScrollActiveArtwork picks the group crossing 30% focus threshold with fallbacks", () => {
+  const entries = [
+    { artwork: "speaker", top: 0, bottom: 150 },
+    { artwork: "radio", top: 170, bottom: 350 },
+    { top: 370, bottom: 520 },
+  ];
+
+  // Viewport 0..300 -> threshold = 90 -> inside first group (0..150).
+  assert.equal(resolveScrollActiveArtwork(entries, 0, 300, "car"), "speaker");
+
+  // Viewport 100..400 -> threshold = 190 -> inside second group (170..350).
+  assert.equal(resolveScrollActiveArtwork(entries, 100, 300, "car"), "radio");
+
+  // Viewport 300..600 -> threshold = 390 -> inside third group (no artwork) -> fallback.
+  assert.equal(resolveScrollActiveArtwork(entries, 300, 300, "car"), "car");
+
+  // Viewport 70..370 -> threshold = 160 -> in the gap (150..170) -> first visible group with artwork ("speaker").
+  assert.equal(resolveScrollActiveArtwork(entries, 70, 300, "car"), "speaker");
+
+  // Gap where first group is scrolled out of view -> picks second visible group with artwork ("radio").
+  const gapEntries = [
+    { artwork: "speaker", top: 0, bottom: 100 },
+    { artwork: "radio", top: 200, bottom: 350 },
+  ];
+  assert.equal(resolveScrollActiveArtwork(gapEntries, 110, 200, "car"), "radio");
+
+  // Empty entries or non-positive viewport height -> fallback.
+  assert.equal(resolveScrollActiveArtwork([], 0, 300, "car"), "car");
+  assert.equal(resolveScrollActiveArtwork(entries, 0, 0, "car"), "car");
 });

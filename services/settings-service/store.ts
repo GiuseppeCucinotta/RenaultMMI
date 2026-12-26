@@ -21,7 +21,13 @@ import path from "node:path";
 import { errorMessage, type Logger } from "../shared/logger.js";
 import { normalizeFieldValue } from "./fields.js";
 import { defaultValues, type SettingsRegistry } from "./registry.js";
-import type { CategoryDef, FieldDef, SettingsCategoryId, SettingsValues } from "./types.js";
+import {
+  isValueField,
+  type CategoryDef,
+  type SettingsCategoryId,
+  type SettingsValues,
+  type ValueFieldDef,
+} from "./types.js";
 
 /** Bump when the on-disk shape changes in a way that needs migration. */
 const STORE_VERSION = 1;
@@ -45,7 +51,7 @@ export class SettingsStore {
   private readonly filePath: string;
   private readonly logger: Logger;
   private readonly registry: SettingsRegistry;
-  private readonly fieldById = new Map<string, Map<string, FieldDef>>();
+  private readonly fieldById = new Map<string, Map<string, ValueFieldDef>>();
 
   private current: Record<SettingsCategoryId, SettingsValues>;
   private writeSequence = 0;
@@ -59,8 +65,10 @@ export class SettingsStore {
     this.current = defaultValues(this.registry);
 
     for (const category of this.registry.categories) {
-      const fields = new Map<string, FieldDef>();
-      for (const field of category.fields) fields.set(field.id, field);
+      const fields = new Map<string, ValueFieldDef>();
+      for (const field of category.fields) {
+        if (isValueField(field)) fields.set(field.id, field);
+      }
       this.fieldById.set(category.id, fields);
     }
   }
@@ -155,6 +163,7 @@ export class SettingsStore {
     const values: SettingsValues = {};
 
     for (const field of category.fields) {
+      if (!isValueField(field)) continue;
       if (!(field.id in blob)) {
         values[field.id] = normalizeFieldValue(field, field.default);
         continue;

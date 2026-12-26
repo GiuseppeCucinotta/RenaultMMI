@@ -110,6 +110,7 @@ function unescapePath(path: string): string {
  */
 export class BlueZClient extends EventEmitter {
   private readonly options: BlueZClientOptions;
+  private showAllDevices: boolean;
   private bus: MessageBus | null = null;
   private available = false;
   private objectManagerSubscribed = false;
@@ -126,6 +127,7 @@ export class BlueZClient extends EventEmitter {
   constructor(options: BlueZClientOptions = {}) {
     super();
     this.options = options;
+    this.showAllDevices = options.showAllDevices ?? false;
   }
 
   isAvailable(): boolean {
@@ -173,11 +175,25 @@ export class BlueZClient extends EventEmitter {
   }
 
   /**
+   * Updates whether non-phone / BLE devices are revealed, re-filtering the
+   * visible device list immediately and updating the active discovery filter.
+   */
+  setShowAllDevices(showAll: boolean): void {
+    if (this.showAllDevices === showAll) return;
+    this.showAllDevices = showAll;
+    logger.log(`showAllDevices -> ${showAll}`);
+    if (this.getAdapter()?.discovering) {
+      void this.applyDiscoveryFilter();
+    }
+    this.emit("changed");
+  }
+
+  /**
    * Devices that pass the phone filter, paired first. Ordering is otherwise
    * preserved so the list does not jump around between resyncs.
    */
   listPhoneCandidates(): BluezDeviceSnapshot[] {
-    const options = { showAll: this.options.showAllDevices ?? false };
+    const options = { showAll: this.showAllDevices };
     const candidates = this.getDevices().filter((device) => isPhoneCandidate(device, options));
     return candidates.sort((a, b) => Number(b.paired) - Number(a.paired));
   }
@@ -280,6 +296,24 @@ export class BlueZClient extends EventEmitter {
     return this.setAdapterProperty("DiscoverableTimeout", seconds);
   }
 
+  private async applyDiscoveryFilter(): Promise<void> {
+    const setFilter = await this.adapterInterface("SetDiscoveryFilter");
+    if (!setFilter) return;
+    const filter: Record<string, dbus.Variant> = this.showAllDevices
+      ? {}
+      : { Transport: new dbus.Variant("s", "bredr") };
+    try {
+      await setFilter(filter);
+      logger.log(
+        this.showAllDevices
+          ? "discovery filter cleared (showAllDevices)"
+          : "discovery filter set (Transport=bredr)",
+      );
+    } catch (error) {
+      logger.warn("SetDiscoveryFilter failed (continuing discovery):", errorMessage(error));
+    }
+  }
+
   /**
    * Starts an inquiry and arms a hard timeout, so a renderer that crashes or
    * navigates away can never leave the radio scanning forever.
@@ -289,6 +323,7 @@ export class BlueZClient extends EventEmitter {
       this.armDiscoveryTimeout();
       return true;
     }
+    await this.applyDiscoveryFilter();
     const start = await this.adapterInterface("StartDiscovery");
     if (!start) return false;
     try {

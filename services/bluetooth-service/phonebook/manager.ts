@@ -39,6 +39,8 @@ export interface PhonebookManagerOptions {
   store: PhonebookStore;
   port: PhonebookPort | null;
   clock?: () => number;
+  /** Automatically pull contacts/recents when a phone connects (default true). */
+  autoSync?: boolean;
   logger?: Logger;
 }
 
@@ -70,6 +72,7 @@ export class PhonebookManager extends EventEmitter {
   private status: PhonebookSummary["status"] = "idle";
   private error: string | null = null;
   private revision = 0;
+  private autoSync: boolean;
   private syncTail: Promise<void> = Promise.resolve();
   /** Resolves once the current address's cache is in memory; mutating calls wait on it. */
   private loaded: Promise<void> = Promise.resolve();
@@ -79,7 +82,16 @@ export class PhonebookManager extends EventEmitter {
     this.store = options.store;
     this.port = options.port;
     this.clock = options.clock ?? Date.now;
+    this.autoSync = options.autoSync ?? true;
     this.logger = options.logger;
+  }
+
+  isAutoSync(): boolean {
+    return this.autoSync;
+  }
+
+  setAutoSync(enabled: boolean): void {
+    this.autoSync = enabled;
   }
 
   async setActivePhone(address: string | null): Promise<void> {
@@ -96,17 +108,20 @@ export class PhonebookManager extends EventEmitter {
 
     // Never report the previous phone's data under the new address while loading.
     this.cache = emptyCache();
-    this.status = this.port ? "syncing" : "unsupported";
+    this.status = this.port ? (this.autoSync ? "syncing" : "idle") : "unsupported";
     this.publish();
     const loaded = this.store.load(address).then((cache) => {
       if (epoch !== this.epoch) return;
       this.cache = cache;
+      if (this.port && !this.autoSync) {
+        this.status = cache.syncedAt !== null || cache.contacts.length > 0 ? "ready" : "idle";
+      }
       this.publish();
     });
     this.loaded = loaded;
     await loaded;
     if (epoch !== this.epoch) return;
-    if (this.port) void this.enqueueSync(address, epoch, "auto").catch(() => undefined);
+    if (this.port && this.autoSync) void this.enqueueSync(address, epoch, "auto").catch(() => undefined);
   }
 
   getSummary(): PhonebookSummary {

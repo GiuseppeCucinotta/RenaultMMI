@@ -34,6 +34,8 @@ interface FieldBase {
   default: FieldValue;
   readOnly?: boolean;
   showWhen?: ShowWhen;
+  /** When set, the field is edited inside that dedicated subpage instead of the top-level category list. */
+  subpage?: string;
 }
 
 export interface ToggleField extends FieldBase {
@@ -65,12 +67,33 @@ export interface StepperField extends FieldBase {
   unitKey?: string;
 }
 
-export type FieldDef = ToggleField | SliderField | SelectField | StepperField;
+export interface SubpageField {
+  id: string;
+  kind: "subpage";
+  labelKey: string;
+  helpKey?: string;
+  /** Registered subpage id opened by the renderer's SubpageHost. */
+  subpageId: string;
+  /** Optional right-side badge translation key. */
+  badgeKey?: string;
+  readOnly?: boolean;
+  showWhen?: ShowWhen;
+}
+
+export type ValueFieldDef = ToggleField | SliderField | SelectField | StepperField;
+export type FieldDef = ValueFieldDef | SubpageField;
 export type FieldKind = FieldDef["kind"];
+
+/** `true` for value-bearing persisted fields; excludes `subpage` navigation triggers. */
+export function isValueField(field: FieldDef): field is ValueFieldDef {
+  return field.kind !== "subpage";
+}
 
 export interface CategoryGroup {
   id: string;
   labelKey?: string;
+  /** Optional 3D wireframe model id shown when this group is active while scrolling. */
+  artwork?: string;
   fields: FieldDef[];
 }
 

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { AnimatePresence, motion, useReducedMotion, type Target } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion, useReducedMotion, type Target } from "framer-motion";
 import { Navbar } from "@/components/Navbar";
 import { Background } from "@/components/Background";
 import { HomeView } from "@/components/home";
@@ -13,7 +13,9 @@ import { DebugPanel } from "@/components/debug/DebugPanel";
 import { VolumeIndicator } from "@/components/VolumeIndicator";
 import { CallPill } from "@/components/phone/CallPill";
 import { CallCoordinator } from "@/components/phone/CallCoordinator";
+import { SettingsSync } from "@/components/SettingsSync";
 import { useBluetoothContext } from "@/context/bluetooth";
+import { useSettingsContext } from "@/context/settings";
 import { isCallInProgress } from "@/lib/phone/pill";
 import type { NavId } from "@/types/navigation";
 import {
@@ -54,9 +56,12 @@ function App() {
   const nowPlaying = useNowPlaying(sourceFeed.selectedSourceId, sourceFeed.sources);
   const { setActiveSource } = useEntertainmentVolume();
   const { state: bluetoothState } = useBluetoothContext();
+  const { values: settingsValues } = useSettingsContext();
   const debugOverrideUntilRef = useRef(0);
   const callInProgress = isCallInProgress(bluetoothState.calls);
-  const reducedMotion = Boolean(useReducedMotion());
+  const displayReducedMotion = settingsValues.display?.reducedMotion === true;
+  const osReducedMotion = Boolean(useReducedMotion());
+  const reducedMotion = displayReducedMotion || osReducedMotion;
   const activeView = viewTransition.view;
   const transitionVariants = getViewTransitionVariants(reducedMotion);
   const pageVariants = {
@@ -205,34 +210,37 @@ function App() {
   };
 
   return (
-    <div className="h-screen min-h-0 w-full flex justify-start overflow-hidden p-10 relative">
-      <Background />
-      <Navbar activeId={activeView} onNavigate={navigate} />
-      <main className="ml-10 flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="relative min-h-0 flex-1 overflow-hidden">
-          <AnimatePresence mode="wait" initial={false} custom={viewTransition.direction}>
-            <motion.div
-              key={activeView}
-              custom={viewTransition.direction}
-              initial="enter"
-              animate="center"
-              exit="exit"
-              variants={pageVariants}
-              transition={{
-                duration: getViewTransitionDuration(reducedMotion),
-                ease: VIEW_TRANSITION_TOKENS.ease,
-              }}
-              className="absolute inset-0 overflow-hidden"
-            >
-              {renderView()}
-            </motion.div>
-          </AnimatePresence>
-        </div>
-      </main>
-      <VolumeIndicator suppressed={callInProgress} />
-      <CallPill view={activeView} onOpen={openPhone} />
-      <CallCoordinator />
-    </div>
+    <MotionConfig reducedMotion={displayReducedMotion ? "always" : "user"}>
+      <div className="h-screen min-h-0 w-full flex justify-start overflow-hidden p-10 relative">
+        <Background />
+        <Navbar activeId={activeView} onNavigate={navigate} />
+        <main className="ml-10 flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="relative min-h-0 flex-1 overflow-hidden">
+            <AnimatePresence mode="wait" initial={false} custom={viewTransition.direction}>
+              <motion.div
+                key={activeView}
+                custom={viewTransition.direction}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                variants={pageVariants}
+                transition={{
+                  duration: getViewTransitionDuration(reducedMotion),
+                  ease: VIEW_TRANSITION_TOKENS.ease,
+                }}
+                className="absolute inset-0 overflow-hidden"
+              >
+                {renderView()}
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        </main>
+        <VolumeIndicator suppressed={callInProgress} />
+        <CallPill view={activeView} onOpen={openPhone} />
+        <CallCoordinator />
+        <SettingsSync />
+      </div>
+    </MotionConfig>
   );
 }
 

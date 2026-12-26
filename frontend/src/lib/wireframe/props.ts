@@ -3,7 +3,7 @@
 import { QUALITY, type QualityTier } from "./quality";
 import type { BloomRes } from "./style";
 
-export const PROP_IDS = ["screen", "speaker", "phone", "fuel_pump", "circuit", "radio"] as const;
+export const PROP_IDS = ["screen", "speaker", "phone", "fuel_pump", "circuit", "radio", "audio_rig"] as const;
 export type PropId = (typeof PROP_IDS)[number];
 
 /** Every model a screen can ask for by name: the props and the car itself. */

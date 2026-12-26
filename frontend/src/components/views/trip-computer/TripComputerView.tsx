@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ChevronRight, Fuel, Gauge, Route } from "lucide-react";
 
 import { SectionRail, type SectionRailItem } from "@/components/ui/section-rail";
+import { useSettingsContext } from "@/context/settings";
 import { useTripComputer } from "@/hooks/useTripComputer";
 import { useVehicleSelector } from "@/hooks/useVehicle";
 import { useI18n } from "@/i18n";
@@ -48,6 +49,7 @@ const SECTION_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
  */
 export function TripComputerView({ initialPreset, onOpenHistory }: TripComputerViewProps) {
   const { t } = useI18n();
+  const { values: settingsValues } = useSettingsContext();
   const reducedMotion = Boolean(useReducedMotion());
   const [section, setSection] = useState<TripComputerSection>("overview");
   const [chartMode, setChartMode] = useState<TripChartMode>("consumption");
@@ -90,9 +92,15 @@ export function TripComputerView({ initialPreset, onOpenHistory }: TripComputerV
     return card.unit === "km_per_l" ? 100 / card.value : card.value;
   }, [summary.cards.avgConsumption]);
 
+  const rawTankCapacity = settingsValues.vehicle?.tankCapacityLiters;
+  const tankCapacityLiters =
+    typeof rawTankCapacity === "number" && Number.isFinite(rawTankCapacity) && rawTankCapacity > 0
+      ? rawTankCapacity
+      : undefined;
+
   const liveTank = useMemo(
-    () => estimateLiveTank(liveVehicle.fuelLevelRaw, avgLPer100),
-    [liveVehicle.fuelLevelRaw, avgLPer100],
+    () => estimateLiveTank(liveVehicle.fuelLevelRaw, avgLPer100, tankCapacityLiters),
+    [liveVehicle.fuelLevelRaw, avgLPer100, tankCapacityLiters],
   );
 
   const railItems: SectionRailItem[] = [

@@ -7,6 +7,8 @@ import { createSilentLogger } from "../shared/logger.js";
 import { waitFor } from "./support.js";
 import { PhoneManager } from "../bluetooth-service/phone.js";
 import type { AgentPort, BluezPort } from "../bluetooth-service/ports.js";
+import type { PhonebookPort } from "../bluetooth-service/phonebook/port.js";
+import { staticConnectivityPrefs } from "../bluetooth-service/settings-client.js";
 import { ArtworkService } from "../bluetooth-service/artwork.js";
 
 /** No session bus in tests: cover art stays idle instead of leaking a socket. */
@@ -514,5 +516,166 @@ test("a telephony start that never settles does not hold up pairing readiness", 
   ]);
   assert.equal(started, true, "start() resolved without waiting for telephony");
   assert.equal(bluez.pairable, true, "the car is pairable");
+  await manager.stop();
+});
+
+/* -------------------------- runtime preferences ---------------------------- */
+
+test("showAllDevices preference updates visible devices and BlueZ live (env override wins)", async () => {
+  const echo = device({
+    path: OTHER,
+    alias: "Echo Dot",
+    paired: false,
+    classOfDevice: 0x240414, // MAJOR_AUDIO_VIDEO
+    uuids: ["0000110b-0000-1000-8000-00805f9b34fb"],
+  });
+  const prefs = staticConnectivityPrefs({ showAllDevices: false });
+  const bluez = new FakeBluez();
+  bluez.devices = [device({ path: PHONE, alias: "Test Phone", paired: true }), echo];
+  const manager = new PhoneManager({
+    config: {
+      port: 0,
+      artworkDir: "/tmp/renault-mmi-test-artwork",
+      showAllDevices: false,
+      phonebookDir: fs.mkdtempSync(path.join(os.tmpdir(), "phone-prefs-")),
+      devTelephony: false,
+    },
+    telephony: null,
+    phonebookPort: null,
+    autoReconnect: false,
+    preferences: prefs,
+    logger: createSilentLogger(),
+    bluez: bluez as unknown as BluezPort,
+    agent: new FakeAgent() as unknown as AgentPort,
+    artworkFactory: buslessArtwork,
+  });
+
+  await manager.start();
+  assert.deepEqual(
+    manager.getState().devices.map((d) => d.id),
+    [PHONE],
+    "Echo is hidden by default",
+  );
+
+  prefs.set({ ...prefs.get(), showAllDevices: true });
+  assert.equal(bluez.showAllDevices, true);
+  assert.equal(manager.getState().devices.length, 2, "Echo appears when showAllDevices is enabled");
+
+  prefs.set({ ...prefs.get(), showAllDevices: false });
+  assert.equal(bluez.showAllDevices, false);
+  assert.deepEqual(
+    manager.getState().devices.map((d) => d.id),
+    [PHONE],
+    "Echo disappears again when showAllDevices is turned off",
+  );
+  await manager.stop();
+
+  // Env override (`config.showAllDevices: true`) keeps showAllDevices on even if settings says false.
+  const envBluez = new FakeBluez();
+  envBluez.devices = [echo];
+  const envPrefs = staticConnectivityPrefs({ showAllDevices: false });
+  const envManager = new PhoneManager({
+    config: {
+      port: 0,
+      artworkDir: "/tmp/renault-mmi-test-artwork",
+      showAllDevices: true,
+      phonebookDir: fs.mkdtempSync(path.join(os.tmpdir(), "phone-prefs-env-")),
+      devTelephony: false,
+    },
+    telephony: null,
+    phonebookPort: null,
+    autoReconnect: false,
+    preferences: envPrefs,
+    logger: createSilentLogger(),
+    bluez: envBluez as unknown as BluezPort,
+    agent: new FakeAgent() as unknown as AgentPort,
+    artworkFactory: buslessArtwork,
+  });
+  await envManager.start();
+  assert.equal(envBluez.showAllDevices, true);
+  assert.equal(envManager.getState().devices.length, 1);
+  await envManager.stop();
+});
+
+test("autoReconnect preference skips auto-reconnect when false", async () => {
+  const bluez = new FakeBluez();
+  bluez.devices = [device({ path: PHONE, alias: "Test Phone", paired: true, trusted: true })];
+  const prefs = staticConnectivityPrefs({ autoReconnect: false });
+  const manager = new PhoneManager({
+    config: {
+      port: 0,
+      artworkDir: "/tmp/renault-mmi-test-artwork",
+      showAllDevices: false,
+      phonebookDir: fs.mkdtempSync(path.join(os.tmpdir(), "phone-reconnect-pref-")),
+      devTelephony: false,
+    },
+    telephony: null,
+    phonebookPort: null,
+    preferences: prefs,
+    logger: createSilentLogger(),
+    bluez: bluez as unknown as BluezPort,
+    agent: new FakeAgent() as unknown as AgentPort,
+    artworkFactory: buslessArtwork,
+  });
+
+  await manager.start();
+  await settle();
+  assert.deepEqual(bluez.connectAttempts, [], "no reconnect attempt when autoReconnect is false");
+  assert.equal(manager.getState().reconnect.status, "idle");
+  await manager.stop();
+});
+
+test("autoSyncPhonebook=false skips auto PBAP pull on connect, while manual sync still works", async () => {
+  let versionPulls = 0;
+  let contactPulls = 0;
+  const fakePort: PhonebookPort = {
+    async pullVersion() {
+      versionPulls += 1;
+      return { databaseId: "db", primaryCounter: "1" };
+    },
+    async pullContacts() {
+      contactPulls += 1;
+      return "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Mario Rossi\r\nTEL:3331234\r\nEND:VCARD\r\n";
+    },
+    async pullCallHistory() {
+      return "";
+    },
+  };
+
+  const bluez = new FakeBluez();
+  bluez.devices = [device({ path: PHONE, alias: "Test Phone", paired: true })];
+  const prefs = staticConnectivityPrefs({ autoSyncPhonebook: false });
+  const manager = new PhoneManager({
+    config: {
+      port: 0,
+      artworkDir: "/tmp/renault-mmi-test-artwork",
+      showAllDevices: false,
+      phonebookDir: fs.mkdtempSync(path.join(os.tmpdir(), "phone-pb-pref-")),
+      devTelephony: false,
+    },
+    telephony: null,
+    phonebookPort: fakePort,
+    autoReconnect: false,
+    preferences: prefs,
+    logger: createSilentLogger(),
+    bluez: bluez as unknown as BluezPort,
+    agent: new FakeAgent() as unknown as AgentPort,
+    artworkFactory: buslessArtwork,
+  });
+
+  await manager.start();
+  bluez.markConnected(PHONE);
+  await settle();
+
+  assert.equal(versionPulls, 0, "no automatic PBAP version pull on connect");
+  assert.equal(contactPulls, 0, "no automatic PBAP contact pull on connect");
+  assert.equal(manager.getState().phonebook.status, "idle");
+
+  // Manual sync (`POST /api/contacts/sync`) still works!
+  await manager.syncContacts();
+  assert.equal(versionPulls, 1);
+  assert.equal(contactPulls, 1);
+  assert.equal(manager.getState().phonebook.status, "ready");
+  assert.equal(manager.getContacts().contacts.length, 1);
   await manager.stop();
 });

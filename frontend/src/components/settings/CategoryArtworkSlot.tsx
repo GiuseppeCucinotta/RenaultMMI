@@ -17,6 +17,8 @@ export interface CategoryArtworkSlotProps {
   label?: string;
   /** Id of the model the schema asks for in this slot; none, or one nobody knows, leaves the placeholder. */
   model?: string;
+  /** Pause the underlying WebGL loop without unmounting (e.g. while a wide subpage covers it). */
+  paused?: boolean;
 }
 
 /**
@@ -29,7 +31,11 @@ export interface CategoryArtworkSlotProps {
  * Uses `AnimatePresence mode="wait"` so the outgoing WebGL context is disposed before the next
  * model mounts (keeping at most one active WebGL canvas on Pi 5).
  */
-export function CategoryArtworkSlot({ label = SETTINGS_ARTWORK_PLACEHOLDER, model }: CategoryArtworkSlotProps) {
+export function CategoryArtworkSlot({
+  label = SETTINGS_ARTWORK_PLACEHOLDER,
+  model,
+  paused = false,
+}: CategoryArtworkSlotProps) {
   const reducedMotion = Boolean(useReducedMotion());
   const variants = useMemo(() => {
     const raw = getSettingsArtworkVariants(reducedMotion);
@@ -68,7 +74,7 @@ export function CategoryArtworkSlot({ label = SETTINGS_ARTWORK_PLACEHOLDER, mode
           }}
           className="h-full w-full"
         >
-          <ModelStage model={model} label={label} fallback={placeholder} className="h-full w-full" />
+          <ModelStage model={model} label={label} paused={paused} fallback={placeholder} className="h-full w-full" />
         </motion.div>
       </AnimatePresence>
     </div>

@@ -15,12 +15,15 @@ import { test } from "node:test";
 import { tripCategory } from "../settings-service/categories/trip.js";
 import { CATEGORY_ORDER, createRegistry } from "../settings-service/registry.js";
 import { fieldDefaults, normalizeFieldValue } from "../settings-service/fields.js";
+import { isValueField } from "../settings-service/types.js";
+import { preferencesFromValues } from "../trip-service/settings/client.js";
 import { PRODUCTION_CATEGORIES } from "./settings-support.js";
 
 /** The names the trip service looks up. Changing this list is a wire change. */
 const TRIP_FIELD_IDS = [
   "consumptionUnit",
   "currency",
+  "useHomeGeofence",
   "homeGeofenceLat",
   "homeGeofenceLon",
   "homeGeofenceRadiusM",
@@ -47,7 +50,9 @@ test("every trip field has a translatable label and a sane default", () => {
   for (const field of tripCategory.fields) {
     assert.match(field.labelKey, /^settings\.trip\./, `${field.id} needs a namespaced label`);
     assert.ok(field.helpKey, `${field.id} should explain itself`);
-    assert.notEqual(field.default, undefined, `${field.id} needs a default`);
+    if (isValueField(field)) {
+      assert.notEqual(field.default, undefined, `${field.id} needs a default`);
+    }
   }
 });
 
@@ -57,9 +62,31 @@ test("the defaults match what the trip engine assumes", () => {
   // mean different behaviour before and after the first settings read.
   assert.equal(defaults.consumptionUnit, "l_per_100km");
   assert.equal(defaults.currency, "EUR");
+  assert.equal(defaults.useHomeGeofence, true);
   assert.equal(defaults.homeGeofenceRadiusM, 200);
   assert.equal(defaults.stageDwellMinutes, 15);
   assert.equal(defaults.layoverHours, 18);
+});
+
+test("useHomeGeofence false clears geofence coordinates in trip preferences", () => {
+  const enabled = preferencesFromValues({
+    useHomeGeofence: true,
+    homeGeofenceLat: 44.6471,
+    homeGeofenceLon: 10.9252,
+  });
+  assert.equal(enabled.homeGeofenceLat, 44.6471);
+  assert.equal(enabled.homeGeofenceLon, 10.9252);
+
+  const disabled = preferencesFromValues(
+    {
+      useHomeGeofence: false,
+      homeGeofenceLat: 44.6471,
+      homeGeofenceLon: 10.9252,
+    },
+    enabled,
+  );
+  assert.equal(disabled.homeGeofenceLat, null);
+  assert.equal(disabled.homeGeofenceLon, null);
 });
 
 test("a coordinate on the step lattice is accepted and an off-lattice one is not", () => {

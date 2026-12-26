@@ -11,17 +11,20 @@
  * setting (or a whole new category) renders with zero `.tsx` changes.
  */
 
-import type {
-  CategoryDef,
-  FieldDef,
-  FieldValue,
-  SettingsCategoryId,
-  SettingsValues,
+import {
+  isValueField,
+  type CategoryDef,
+  type FieldDef,
+  type FieldValue,
+  type SettingsCategoryId,
+  type SettingsValues,
+  type ValueFieldDef,
 } from "@/types/settings";
 
 export interface PlannedField {
   field: FieldDef;
-  value: FieldValue;
+  /** Current value for value-bearing fields; omitted for `subpage` navigation triggers. */
+  value?: FieldValue;
   /** Resolved label; falls back to the key's last segment when untranslated. */
   label: string;
   help?: string;
@@ -29,11 +32,17 @@ export interface PlannedField {
   unit?: string;
   /** For `select` fields: options with their labels already resolved. */
   options?: { value: string; label: string }[];
+  /** For `subpage` fields: registered subpage id opened by SubpageHost. */
+  subpageId?: string;
+  /** For `subpage` fields: optional resolved right-side badge text. */
+  badge?: string;
 }
 
 export interface PlannedGroup {
   id: string;
   label?: string;
+  /** Optional 3D wireframe model id shown when this group crosses the scroll focus threshold. */
+  artwork?: string;
   fields: PlannedField[];
 }
 
@@ -67,7 +76,7 @@ export type Translate = (key: string) => string;
 const IMPLICIT_GROUP_ID = "__ungrouped__";
 
 /** Trailing key segments that name a *role* rather than the item's id. */
-const ROLE_SUFFIXES = new Set(["label", "help", "title", "unit"]);
+const ROLE_SUFFIXES = new Set(["label", "help", "title", "unit", "badge"]);
 
 /**
  * Resolves a translation, degrading gracefully.
@@ -123,8 +132,8 @@ export function isFieldVisible(field: FieldDef, values: SettingsValues): boolean
   return true;
 }
 
-/** The declared value for a field, or its schema default when nothing is stored. */
-function valueFor(field: FieldDef, values: SettingsValues): FieldValue {
+/** The declared value for a value-bearing field, or its schema default when nothing is stored. */
+function valueFor(field: ValueFieldDef, values: SettingsValues): FieldValue {
   const stored = values[field.id];
   return stored === undefined ? field.default : stored;
 }
@@ -139,14 +148,22 @@ function planField(
   values: SettingsValues,
   t: Translate,
 ): PlannedField | null {
+  if ("subpage" in field && field.subpage) return null;
   if (!isFieldVisible(field, values)) return null;
 
   const planned: PlannedField = {
     field,
-    value: valueFor(field, values),
     label: resolveLabel(t, field.labelKey),
   };
   if (field.helpKey) planned.help = resolveLabel(t, field.helpKey);
+
+  if (!isValueField(field)) {
+    planned.subpageId = field.subpageId;
+    if (field.badgeKey) planned.badge = resolveLabel(t, field.badgeKey);
+    return planned;
+  }
+
+  planned.value = valueFor(field, values);
   if ((field.kind === "slider" || field.kind === "stepper") && field.unitKey) {
     planned.unit = resolveLabel(t, field.unitKey);
   }
@@ -187,6 +204,7 @@ function planGroups(
 
     const plannedGroup: PlannedGroup = { id: group.id, fields };
     if (group.labelKey) plannedGroup.label = resolveLabel(t, group.labelKey);
+    if (group.artwork) plannedGroup.artwork = group.artwork;
     groups.push(plannedGroup);
   }
 
@@ -288,4 +306,46 @@ export function formatNumericValue(value: number, step: number, unit?: string): 
   const decimals = stepDecimals(step);
   const formatted = decimals > 0 ? value.toFixed(decimals) : String(value);
   return unit ? `${formatted} ${unit}` : formatted;
+}
+
+export interface ScrollArtworkEntry {
+  artwork?: string;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * Resolves the active 3D artwork model while scrolling a grouped settings list:
+ *
+ * 1. Picks the group crossing the active focus threshold (`viewportTop + viewportHeight * 0.30`).
+ *    When that group specifies an `artwork`, returns it; otherwise falls back to `fallback`.
+ * 2. When the focus threshold falls in a gap between groups (or outside all groups),
+ *    falls back to the first visible group with an `artwork`.
+ * 3. Returns `fallback` when nothing matches.
+ */
+export function resolveScrollActiveArtwork(
+  entries: readonly ScrollArtworkEntry[],
+  viewportTop: number,
+  viewportHeight: number,
+  fallback?: string,
+): string | undefined {
+  if (entries.length === 0 || viewportHeight <= 0) return fallback;
+
+  const threshold = viewportTop + viewportHeight * 0.3;
+  const viewportBottom = viewportTop + viewportHeight;
+
+  const crossing = entries.find(
+    (entry) => entry.top <= threshold && entry.bottom >= threshold,
+  );
+  if (crossing) {
+    return crossing.artwork || fallback;
+  }
+
+  const firstVisible = entries.find(
+    (entry) =>
+      Boolean(entry.artwork) &&
+      entry.bottom > viewportTop &&
+      entry.top < viewportBottom,
+  );
+  return firstVisible?.artwork || fallback;
 }

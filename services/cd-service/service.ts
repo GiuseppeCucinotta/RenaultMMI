@@ -1,3 +1,4 @@
+import { AudioDspSettingsClient } from "../shared/audio-settings-client.js";
 import { errorMessage, type Logger } from "../shared/logger.js";
 import type { MpvFactory } from "../shared/mpv.js";
 import {
@@ -32,6 +33,7 @@ type PlaybackAction = (typeof PLAYBACK_ACTIONS)[number];
 export interface CdServiceOptions {
   logger?: Logger;
   createMpv?: MpvFactory;
+  settingsBaseUrl?: string | null;
   /** Injectable drive watcher; tests replace the udev-backed monitor. */
   drive?: DriveMonitor;
   /** Injectable disc identification; tests replace the hardware probe. */
@@ -56,6 +58,7 @@ export interface CdServiceOptions {
 export class CdService extends BaseMediaService<CdState> {
   private readonly drive: DriveMonitor;
   private readonly player: CdPlayer;
+  private readonly dspClient: AudioDspSettingsClient;
   private readonly identify: (device: string) => DiscIdentity | null;
   private mountedDevice: string | null = null;
   /** Last drive state reported by the monitor (kept fresh while suspended). */
@@ -78,6 +81,13 @@ export class CdService extends BaseMediaService<CdState> {
     this.drive = options.drive ?? new DriveMonitor(config.device, logger);
     this.player = new CdPlayer(config.mpvBinary, { createMpv: options.createMpv });
     this.player.on("state", () => this.broadcast());
+    this.dspClient = new AudioDspSettingsClient({
+      baseUrl: options.settingsBaseUrl,
+      logger,
+      onFilterChange: (filter) => {
+        void this.player.setAudioFilter(filter);
+      },
+    });
 
     this.drive.on("changed", (snapshot: DriveSnapshot) => {
       this.driveSnapshot = snapshot;
@@ -100,9 +110,11 @@ export class CdService extends BaseMediaService<CdState> {
     // udev events drive media detection; no polling timer is armed here.
     this.drive.start();
     this.driveSnapshot = this.drive.getSnapshot();
+    this.dspClient.start();
   }
 
   protected async onStop(): Promise<void> {
+    this.dspClient.stop();
     this.drive.stop();
     await this.teardownDisc();
   }
@@ -118,6 +130,7 @@ export class CdService extends BaseMediaService<CdState> {
   }
 
   protected async onSuspend(): Promise<void> {
+    this.dspClient.stop();
     const snapshot = await this.player.suspend();
     if (snapshot) {
       this.logger.log(
@@ -132,6 +145,7 @@ export class CdService extends BaseMediaService<CdState> {
    * disc (or empty drive) -> reset and load whatever is there now.
    */
   protected async onResume(): Promise<void> {
+    this.dspClient.start();
     this.pending = null;
     const snapshot = this.player.getSnapshot();
     if (!snapshot) {

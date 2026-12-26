@@ -50,6 +50,37 @@ const VOLUME_MIN = 0
 const VOLUME_MAX = 30
 const VOLUME_DEFAULT = 25
 
+export interface StartupVolumePolicy {
+  mode: 'remember' | 'limit'
+  maxVolume: number
+}
+
+function clampEntertainmentVolume(volume: number): number {
+  return Math.max(VOLUME_MIN, Math.min(VOLUME_MAX, Math.round(volume)))
+}
+
+/**
+ * Resolves the entertainment volume to apply on startup from the last persisted
+ * volume and the user's startup policy. Never touches system/master volume.
+ */
+export function resolveStartupVolume(
+  lastVolume: number | null,
+  policy: StartupVolumePolicy,
+): number {
+  const validLast =
+    lastVolume !== null && Number.isFinite(lastVolume) ? clampEntertainmentVolume(lastVolume) : null
+  const validMax = Number.isFinite(policy.maxVolume)
+    ? clampEntertainmentVolume(policy.maxVolume)
+    : VOLUME_DEFAULT
+
+  if (policy.mode === 'limit') {
+    const candidate = validLast ?? validMax
+    return clampEntertainmentVolume(Math.min(candidate, validMax))
+  }
+
+  return validLast ?? VOLUME_DEFAULT
+}
+
 function percentFromEntertainment(volume: number): number {
   return Math.round((volume / VOLUME_MAX) * 100)
 }
@@ -119,6 +150,7 @@ export class EntertainmentVolumeController extends EventEmitter {
     bluetoothPort: number
     cdPort: number
     defaultSourceId: string
+    initialVolume?: number
     setSourceSuspended: (sourceId: string, suspended: boolean) => Promise<void>
     playback?: PlaybackPort
     stepCallVolume?: (delta: number) => Promise<void>
@@ -126,7 +158,10 @@ export class EntertainmentVolumeController extends EventEmitter {
     super()
     this.playback = options.playback
     this.stepCallVolume = options.stepCallVolume
-    this.volume = VOLUME_DEFAULT
+    this.volume =
+      options.initialVolume !== undefined && Number.isFinite(options.initialVolume)
+        ? clampEntertainmentVolume(options.initialVolume)
+        : VOLUME_DEFAULT
     this.activeSourceId = options.defaultSourceId
     this.setSourceSuspended = options.setSourceSuspended
     this.defaultBackend = new NoopVolumeBackend()
@@ -141,8 +176,59 @@ export class EntertainmentVolumeController extends EventEmitter {
     return { volume: this.volume, activeSourceId: this.activeSourceId }
   }
 
+  /**
+   * Applies persisted startup preferences (default source and resolved startup
+   * volume) once `settings-service` has booted, without touching system volume.
+   */
+  configureStartup(options: {
+    defaultSourceId?: string
+    volume?: number
+  }): Promise<EntertainmentVolumeState> {
+    return this.enqueue(async () => {
+      let changed = false
+
+      if (options.volume !== undefined && Number.isFinite(options.volume)) {
+        const clamped = clampEntertainmentVolume(options.volume)
+        if (clamped !== this.volume) {
+          this.volume = clamped
+          changed = true
+        }
+      }
+
+      if (options.defaultSourceId && options.defaultSourceId !== this.activeSourceId) {
+        const previous = this.activeSourceId
+        try {
+          await this.setSourceSuspended(previous, true)
+        } catch (error) {
+          console.error(
+            `[entertainment] failed to suspend ${previous}:`,
+            error instanceof Error ? error.message : error,
+          )
+        }
+
+        try {
+          await this.setSourceSuspended(options.defaultSourceId, false)
+        } catch (error) {
+          console.error(
+            `[entertainment] failed to wake ${options.defaultSourceId}:`,
+            error instanceof Error ? error.message : error,
+          )
+        }
+
+        this.activeSourceId = options.defaultSourceId
+        changed = true
+      }
+
+      await this.applyVolume()
+      if (changed) {
+        this.emit('state', this.getState())
+      }
+      return this.getState()
+    })
+  }
+
   setVolume(volume: number): EntertainmentVolumeState {
-    this.volume = Math.max(VOLUME_MIN, Math.min(VOLUME_MAX, Math.round(volume)))
+    this.volume = clampEntertainmentVolume(volume)
     void this.enqueue(() => this.applyVolume())
     this.emit('state', this.getState())
     return this.getState()

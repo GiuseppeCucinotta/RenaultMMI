@@ -30,10 +30,36 @@ export interface SettingsArtworkVariants {
   exit: SettingsArtworkMotion;
 }
 
+export interface SettingsSubpageMotion {
+  opacity: number;
+  x: number;
+}
+
+export interface SettingsSubpageVariants {
+  enter: SettingsSubpageMotion;
+  center: SettingsSubpageMotion;
+  exit: SettingsSubpageMotion;
+}
+
+export interface SettingsBaseDeckMotion {
+  opacity: number;
+  x: number;
+  scale: number;
+}
+
+export interface SettingsBaseDeckVariants {
+  active: SettingsBaseDeckMotion;
+  receded: SettingsBaseDeckMotion;
+}
+
 export const SETTINGS_TRANSITION_TOKENS = {
   duration: 0.18,
+  subpageDuration: 0.24,
   reducedDuration: 0.1,
   yOffset: 20,
+  subpageXOffset: 56,
+  baseRecedeX: -36,
+  baseRecedeScale: 0.985,
   artworkScale: 0.96,
   ease: [0.22, 1, 0.36, 1] as [number, number, number, number],
 };
@@ -58,6 +84,12 @@ export function getSettingsTransitionDuration(reducedMotion: boolean): number {
   return reducedMotion
     ? SETTINGS_TRANSITION_TOKENS.reducedDuration
     : SETTINGS_TRANSITION_TOKENS.duration;
+}
+
+export function getSubpageTransitionDuration(reducedMotion: boolean): number {
+  return reducedMotion
+    ? SETTINGS_TRANSITION_TOKENS.reducedDuration
+    : SETTINGS_TRANSITION_TOKENS.subpageDuration;
 }
 
 export function getSettingsPanelVariants(reducedMotion: boolean): SettingsPanelVariants {
@@ -96,5 +128,44 @@ export function getSettingsArtworkVariants(reducedMotion: boolean): SettingsArtw
     enter: { opacity: 0, scale: SETTINGS_TRANSITION_TOKENS.artworkScale },
     center: { opacity: 1, scale: 1 },
     exit: { opacity: 0, scale: SETTINGS_TRANSITION_TOKENS.artworkScale },
+  };
+}
+
+export function getSubpageTransitionVariants(reducedMotion: boolean): SettingsSubpageVariants {
+  if (reducedMotion) {
+    return {
+      enter: { opacity: 0, x: 0 },
+      center: { opacity: 1, x: 0 },
+      exit: { opacity: 0, x: 0 },
+    };
+  }
+
+  return {
+    enter: { opacity: 0, x: SETTINGS_TRANSITION_TOKENS.subpageXOffset },
+    center: { opacity: 1, x: 0 },
+    exit: { opacity: 0, x: SETTINGS_TRANSITION_TOKENS.subpageXOffset },
+  };
+}
+
+/**
+ * Motion states for the underlying category+artwork deck while a subpage slides
+ * over it. Uses GPU-composited `transform` and `opacity` only (zero width/layout
+ * reflow) so the transition stays smooth on Raspberry Pi 5.
+ */
+export function getBaseDeckVariants(reducedMotion: boolean): SettingsBaseDeckVariants {
+  if (reducedMotion) {
+    return {
+      active: { opacity: 1, x: 0, scale: 1 },
+      receded: { opacity: 0, x: 0, scale: 1 },
+    };
+  }
+
+  return {
+    active: { opacity: 1, x: 0, scale: 1 },
+    receded: {
+      opacity: 0,
+      x: SETTINGS_TRANSITION_TOKENS.baseRecedeX,
+      scale: SETTINGS_TRANSITION_TOKENS.baseRecedeScale,
+    },
   };
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useBluetoothContext } from "@/context/bluetooth";
+import { useSettingsContext } from "@/context/settings";
 import { startChime } from "@/lib/phone/chime";
 import { interruptionCommand } from "@/lib/phone/interruption";
 import { isCallInProgress, shouldPlayChime } from "@/lib/phone/pill";
@@ -12,8 +13,10 @@ import { isCallInProgress, shouldPlayChime } from "@/lib/phone/pill";
  */
 export function CallCoordinator() {
   const { state, mode } = useBluetoothContext();
+  const { values: settingsValues } = useSettingsContext();
   const inProgress = isCallInProgress(state.calls);
-  const ringing = shouldPlayChime(state.calls);
+  const carRingtoneEnabled = settingsValues.audio?.carRingtone !== false;
+  const ringing = carRingtoneEnabled && shouldPlayChime(state.calls);
   const lastSentRef = useRef<boolean | null>(null);
 
   useEffect(() => {

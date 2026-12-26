@@ -64,6 +64,7 @@ export class JukeboxPlayer extends EventEmitter {
   private currentTimeSeconds = 0;
   private isPlaying = false;
   private volume = DEFAULT_VOLUME;
+  private audioFilter = "";
   private snapshot: JukeboxSnapshot | null = null;
 
   constructor(musicRoot: string, mpvBinary: string, options: JukeboxPlayerOptions = {}) {
@@ -87,6 +88,7 @@ export class JukeboxPlayer extends EventEmitter {
     // `--pause=yes` makes mpv load the first file without sounding it, so a
     // paused restore never bleeds a fraction of a second of audio.
     const args = ["--no-video", `--volume=${this.volume}`];
+    if (this.audioFilter) args.push(`--af=${this.audioFilter}`);
     if (options.paused) args.push("--pause=yes");
 
     const mpv = this.createMpv(
@@ -241,6 +243,18 @@ export class JukeboxPlayer extends EventEmitter {
       await mpv.volume(percent);
     } catch {
       // volume settles on the next explicit set; playback is unaffected
+    }
+  }
+
+  async setAudioFilter(filter: string): Promise<void> {
+    if (filter === this.audioFilter) return;
+    this.audioFilter = filter;
+    const mpv = this.mpv;
+    if (!mpv?.isRunning()) return;
+    try {
+      await mpv.setProperty("af", filter);
+    } catch {
+      // filter unavailable on this mpv build — keep playback unaffected
     }
   }
 

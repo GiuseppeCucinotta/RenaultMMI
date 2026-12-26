@@ -1,27 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
-import { useDragToScroll } from "@/hooks/useDragToScroll";
-import type { PlannedCategory } from "@/lib/settings-layout";
-import { cn } from "@/lib/utils";
+import {
+  resolveScrollActiveArtwork,
+  type PlannedCategory,
+  type ScrollArtworkEntry,
+} from "@/lib/settings-layout";
 import type { FieldValue } from "@/types/settings";
 import { FieldRenderer } from "./fields";
+import { ScrollBlurArea } from "./ScrollBlurArea";
 
 export interface SettingsPanelProps {
   category: PlannedCategory;
   onFieldChange: (fieldId: string, value: FieldValue) => void;
+  onOpenSubpage?: (subpageId: string, label: string) => void;
+  onActiveArtworkChange?: (artwork: string | undefined) => void;
   /** Resolved "no settings yet" message. */
   emptyLabel: string;
 }
-
-const SCROLL_OVERFLOW_EPSILON_PX = 2;
-
-const SCROLL_CLASSES =
-  "flex min-h-0 flex-1 flex-col overflow-y-auto touch-pan-y cursor-grab active:cursor-grabbing " +
-  "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden pl-8 pr-2";
-
-const BOTTOM_FADE_MASK =
-  "[mask-image:linear-gradient(to_bottom,#000_calc(100%-3.5rem),transparent)] " +
-  "[-webkit-mask-image:linear-gradient(to_bottom,#000_calc(100%-3.5rem),transparent)]";
 
 /**
  * Center column: the settings themselves.
@@ -31,47 +26,70 @@ const BOTTOM_FADE_MASK =
  * heading**: the only title on screen is the section header in the left column,
  * so switching category does not swap a title in and out.
  *
- * Scrollbars stay hidden (touch-first panel) and overflowing items below the
- * fold soften through a progressive bottom blur + alpha mask that disappears as
- * soon as the user reaches the end (or when the category fits without scrolling).
+ * Delegates scrolling and the progressive bottom blur to {@link ScrollBlurArea},
+ * and reports the group crossing the scroll focus threshold so the 3D artwork
+ * slot can swap models dynamically as the user scrolls.
  */
-export function SettingsPanel({ category, onFieldChange, emptyLabel }: SettingsPanelProps) {
-  const scrollRef = useDragToScroll<HTMLDivElement>();
-  const contentRef = useRef<HTMLDivElement>(null);
-  const [{ hasOverflow, canScrollDown }, setScrollState] = useState({
-    hasOverflow: false,
-    canScrollDown: false,
-  });
+export function SettingsPanel({
+  category,
+  onFieldChange,
+  onOpenSubpage,
+  onActiveArtworkChange,
+  emptyLabel,
+}: SettingsPanelProps) {
+  const lastArtworkRef = useRef<string | undefined>(undefined);
+  const categoryRef = useRef(category);
+  categoryRef.current = category;
+  const onActiveArtworkChangeRef = useRef(onActiveArtworkChange);
+  onActiveArtworkChangeRef.current = onActiveArtworkChange;
+
+  const reportArtwork = useCallback((next: string | undefined) => {
+    if (lastArtworkRef.current === next) return;
+    lastArtworkRef.current = next;
+    onActiveArtworkChangeRef.current?.(next);
+  }, []);
 
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || category.empty) {
-      setScrollState({ hasOverflow: false, canScrollDown: false });
-      return;
+    if (category.empty) {
+      reportArtwork(undefined);
     }
+  }, [category.empty, reportArtwork]);
 
-    const sync = () => {
-      const nextHasOverflow = el.scrollHeight - el.clientHeight > SCROLL_OVERFLOW_EPSILON_PX;
-      const nextCanScrollDown =
-        el.scrollHeight - el.scrollTop - el.clientHeight > SCROLL_OVERFLOW_EPSILON_PX;
-      setScrollState((prev) =>
-        prev.hasOverflow === nextHasOverflow && prev.canScrollDown === nextCanScrollDown
-          ? prev
-          : { hasOverflow: nextHasOverflow, canScrollDown: nextCanScrollDown },
+  const handleScrollMetrics = useCallback(
+    (viewport: HTMLDivElement) => {
+      const currentCategory = categoryRef.current;
+      if (currentCategory.empty) {
+        reportArtwork(undefined);
+        return;
+      }
+
+      const viewportRect = viewport.getBoundingClientRect();
+      const groupById = new Map(currentCategory.groups.map((group) => [group.id, group]));
+      const entries: ScrollArtworkEntry[] = [];
+
+      for (const node of viewport.querySelectorAll<HTMLElement>("[data-settings-group]")) {
+        const groupId = node.dataset.settingsGroup;
+        if (!groupId) continue;
+        const group = groupById.get(groupId);
+        if (!group) continue;
+        const rect = node.getBoundingClientRect();
+        entries.push({
+          artwork: group.artwork,
+          top: rect.top - viewportRect.top,
+          bottom: rect.bottom - viewportRect.top,
+        });
+      }
+
+      const nextArtwork = resolveScrollActiveArtwork(
+        entries,
+        0,
+        viewport.clientHeight,
+        currentCategory.artwork,
       );
-    };
-
-    sync();
-    el.addEventListener("scroll", sync, { passive: true });
-    const observer = new ResizeObserver(sync);
-    observer.observe(el);
-    if (contentRef.current) observer.observe(contentRef.current);
-
-    return () => {
-      el.removeEventListener("scroll", sync);
-      observer.disconnect();
-    };
-  }, [scrollRef, category]);
+      reportArtwork(nextArtwork);
+    },
+    [reportArtwork],
+  );
 
   if (category.empty) {
     return (
@@ -82,46 +100,24 @@ export function SettingsPanel({ category, onFieldChange, emptyLabel }: SettingsP
   }
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1">
-      <div
-        ref={scrollRef}
-        className={cn(SCROLL_CLASSES, canScrollDown && BOTTOM_FADE_MASK)}
-      >
-        <div
-          ref={contentRef}
-          className={cn("flex flex-col gap-4", hasOverflow && "pb-10")}
-        >
-          {category.groups.map((group) => (
-            <div key={group.id} className="flex flex-col">
-              {group.label ? (
-                <p className="mb-1 text-xs uppercase tracking-[0.2em] text-warm-100/40">
-                  {group.label}
-                </p>
-              ) : null}
-              {group.fields.map((planned) => (
-                <FieldRenderer
-                  key={planned.field.id}
-                  planned={planned}
-                  onChange={(value) => onFieldChange(planned.field.id, value)}
-                />
-              ))}
-            </div>
+    <ScrollBlurArea syncKey={category} onScrollMetricsChange={handleScrollMetrics}>
+      {category.groups.map((group) => (
+        <div key={group.id} data-settings-group={group.id} className="flex flex-col">
+          {group.label ? (
+            <p className="mb-1 text-xs uppercase tracking-[0.2em] text-warm-100/40">
+              {group.label}
+            </p>
+          ) : null}
+          {group.fields.map((planned) => (
+            <FieldRenderer
+              key={planned.field.id}
+              planned={planned}
+              onChange={(value) => onFieldChange(planned.field.id, value)}
+              onOpenSubpage={onOpenSubpage}
+            />
           ))}
         </div>
-      </div>
-
-      {/* Progressive blur at the bottom edge whenever more settings lie below the fold. */}
-      <div
-        aria-hidden="true"
-        className={cn(
-          "pointer-events-none absolute inset-x-0 bottom-0 h-16 transition-opacity duration-200",
-          canScrollDown ? "opacity-100" : "opacity-0",
-        )}
-      >
-        <div className="absolute inset-0 backdrop-blur-[1.5px] [mask-image:linear-gradient(to_bottom,transparent_0%,black_40%)] [-webkit-mask-image:linear-gradient(to_bottom,transparent_0%,black_40%)]" />
-        <div className="absolute inset-0 backdrop-blur-[4px] [mask-image:linear-gradient(to_bottom,transparent_30%,black_75%)] [-webkit-mask-image:linear-gradient(to_bottom,transparent_30%,black_75%)]" />
-        <div className="absolute inset-0 backdrop-blur-[8px] [mask-image:linear-gradient(to_bottom,transparent_55%,black_100%)] [-webkit-mask-image:linear-gradient(to_bottom,transparent_55%,black_100%)]" />
-      </div>
-    </div>
+      ))}
+    </ScrollBlurArea>
   );
 }

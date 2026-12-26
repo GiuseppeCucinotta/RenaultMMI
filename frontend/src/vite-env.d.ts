@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 import type { SystemInfo } from "@shared/system-info";
+import type { SystemAPI } from "@/types/system-api";
 
 declare global {
   interface ImportMetaEnv {
@@ -76,6 +77,7 @@ declare global {
     trip?: TripApi;
     vehicle?: VehicleApi;
     entertainmentAudio?: EntertainmentAudioApi;
+    systemAPI?: SystemAPI;
   }
 }
 
