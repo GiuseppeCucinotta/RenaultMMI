@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  formatNumericValue,
   isFieldVisible,
   planCategories,
+  stepNumericValue,
   type Translate,
 } from "@/lib/settings-layout";
 import type {
@@ -407,4 +409,49 @@ test("a second unseen category appears in the rail and becomes selectable", () =
   );
   assert.equal(plan.active?.id, "second");
   assert.deepEqual(plan.active!.groups[0].fields.map((entry) => entry.field.id), ["b"]);
+});
+
+/* ----------------------- unit resolution & numeric math -------------------- */
+
+test("unitKey resolves through i18n and passes literal symbols through untouched", () => {
+  const slider: FieldDef = {
+    id: "radius",
+    kind: "slider",
+    labelKey: "settings.test.radius.label",
+    default: 200,
+    min: 50,
+    max: 500,
+    step: 50,
+    unitKey: "settings.test.radius.unit",
+  };
+  const stepper: FieldDef = {
+    id: "lat",
+    kind: "stepper",
+    labelKey: "settings.test.lat.label",
+    default: 44.6471,
+    min: 0,
+    max: 90,
+    step: 0.0001,
+    unitKey: "°N",
+  };
+
+  const translated = planCategories(
+    [category({ fields: [slider, stepper] })],
+    "alpha",
+    {},
+    dictionaryT({ "settings.test.radius.unit": "metri" }),
+  );
+  const fields = translated.active!.groups[0].fields;
+  assert.equal(fields[0].unit, "metri");
+  assert.equal(fields[1].unit, "°N");
+});
+
+test("stepNumericValue and formatNumericValue avoid IEEE-754 drift on decimal steps", () => {
+  assert.equal(stepNumericValue(44.6472, 0, 90, 0.0001, 1), 44.6473);
+  assert.equal(stepNumericValue(44.6471, 0, 90, 0.0001, -1), 44.647);
+  assert.equal(stepNumericValue(0, 0, 90, 0.0001, -1), 0);
+  assert.equal(stepNumericValue(90, 0, 90, 0.0001, 1), 90);
+  assert.equal(formatNumericValue(44.647, 0.0001, "°N"), "44.6470 °N");
+  assert.equal(formatNumericValue(200, 50, "m"), "200 m");
+  assert.equal(formatNumericValue(5, 1), "5");
 });

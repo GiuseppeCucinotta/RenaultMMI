@@ -18,7 +18,11 @@ import { cn } from "@/lib/utils";
 import { Segmented } from "@/components/ui/segmented";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import type { PlannedField } from "@/lib/settings-layout";
+import {
+  formatNumericValue,
+  stepNumericValue,
+  type PlannedField,
+} from "@/lib/settings-layout";
 import type {
   FieldDef,
   SelectField,
@@ -44,12 +48,14 @@ function FieldRow({
   help,
   control,
   controlClassName,
+  onRowClick,
 }: {
   planned: PlannedField;
   label: string;
   help?: string;
   control: ReactNode;
   controlClassName?: string;
+  onRowClick?: () => void;
 }) {
   return (
     <div
@@ -57,9 +63,11 @@ function FieldRow({
       data-settings-field={planned.field.id}
       data-settings-row-kind={planned.field.kind}
       tabIndex={0}
+      onClick={onRowClick}
       className={cn(
         "flex items-center justify-between gap-6 rounded-2xl py-2",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/70",
+        onRowClick && !planned.field.readOnly && "cursor-pointer",
         planned.field.readOnly && "opacity-45",
       )}
     >
@@ -77,18 +85,24 @@ function ToggleControl({ planned, onChange }: FieldProps<ToggleField>) {
   const checked = value === true;
   const disabled = field.readOnly === true;
 
+  const toggle = () => {
+    if (!disabled) onChange(!checked);
+  };
+
   return (
     <FieldRow
       planned={planned}
       label={label}
       help={help}
+      onRowClick={disabled ? undefined : toggle}
       control={
         <Switch
           checked={checked}
           disabled={disabled}
           aria-label={label}
-          onClick={() => {
-            if (!disabled) onChange(!checked);
+          onClick={(event) => {
+            event.stopPropagation();
+            toggle();
           }}
         />
       }
@@ -96,14 +110,15 @@ function ToggleControl({ planned, onChange }: FieldProps<ToggleField>) {
   );
 }
 
-function formatValue(field: SliderField | StepperField, value: number): string {
-  return field.unitKey ? `${value} ${field.unitKey}` : String(value);
+function formatPlannedNumeric(planned: PlannedField & { field: SliderField | StepperField }, value: number): string {
+  return formatNumericValue(value, planned.field.step, planned.unit ?? planned.field.unitKey);
 }
 
 function SliderControl({ planned, onChange }: FieldProps<SliderField>) {
   const { field, value, label, help } = planned;
   const numeric = typeof value === "number" ? value : field.default;
   const disabled = field.readOnly === true;
+  const formatted = formatPlannedNumeric(planned, numeric);
 
   return (
     <FieldRow
@@ -118,7 +133,7 @@ function SliderControl({ planned, onChange }: FieldProps<SliderField>) {
             direction="down"
             srOnly
             disabled={disabled || numeric <= field.min}
-            onClick={() => onChange(Math.max(field.min, numeric - field.step))}
+            onClick={() => onChange(stepNumericValue(numeric, field.min, field.max, field.step, -1))}
           />
           <Slider
             value={[numeric]}
@@ -127,22 +142,22 @@ function SliderControl({ planned, onChange }: FieldProps<SliderField>) {
             step={field.step}
             disabled={disabled}
             aria-label={label}
-            aria-valuetext={formatValue(field, numeric)}
+            aria-valuetext={formatted}
             onValueChange={([next]) => onChange(next)}
             className="flex-1"
             trackClassName="bg-white/10 h-1.5"
             rangeClassName="bg-warm-500"
             thumbClassName="border-warm-500 bg-warm-50 size-4"
           />
-          <span className="w-12 text-right text-sm text-warm-50 [font-variant-numeric:tabular-nums]">
-            {formatValue(field, numeric)}
+          <span className="min-w-14 whitespace-nowrap text-right text-sm text-warm-50 [font-variant-numeric:tabular-nums]">
+            {formatted}
           </span>
           <NumericStepButton
             label={label}
             direction="up"
             srOnly
             disabled={disabled || numeric >= field.max}
-            onClick={() => onChange(Math.min(field.max, numeric + field.step))}
+            onClick={() => onChange(stepNumericValue(numeric, field.min, field.max, field.step, 1))}
           />
         </>
       }
@@ -217,7 +232,7 @@ function StepperControl({ planned, onChange }: FieldProps<StepperField>) {
   const disabled = field.readOnly === true;
 
   const step = (direction: -1 | 1) => {
-    const next = Math.min(field.max, Math.max(field.min, numeric + direction * field.step));
+    const next = stepNumericValue(numeric, field.min, field.max, field.step, direction);
     if (next !== numeric) onChange(next);
   };
 
@@ -234,8 +249,8 @@ function StepperControl({ planned, onChange }: FieldProps<StepperField>) {
             disabled={disabled || numeric <= field.min}
             onClick={() => step(-1)}
           />
-          <span className="w-14 text-center text-base text-warm-50 [font-variant-numeric:tabular-nums]">
-            {formatValue(field, numeric)}
+          <span className="min-w-14 whitespace-nowrap text-center text-base text-warm-50 [font-variant-numeric:tabular-nums]">
+            {formatPlannedNumeric(planned, numeric)}
           </span>
           <NumericStepButton
             label={label}

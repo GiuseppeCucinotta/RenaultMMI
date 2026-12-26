@@ -37,6 +37,7 @@ export function CategoryRail({ title, items, onSelect }: CategoryRailProps) {
           <li key={item.id}>
             <button
               type="button"
+              data-settings-focusable
               aria-current={item.active ? "true" : undefined}
               onClick={() => onSelect(item.id)}
               className={cn(

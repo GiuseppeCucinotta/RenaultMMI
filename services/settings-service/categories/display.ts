@@ -15,9 +15,9 @@ export const displayCategory: CategoryDef = {
       helpKey: "settings.display.demoTheme.help",
       default: "dark",
       options: [
-        { value: "dark", labelKey: "settings.display.demoTheme.option.dark" },
-        { value: "light", labelKey: "settings.display.demoTheme.option.light" },
-        { value: "auto", labelKey: "settings.display.demoTheme.option.auto" },
+        { value: "dark", labelKey: "settings.display.demoTheme.dark" },
+        { value: "light", labelKey: "settings.display.demoTheme.light" },
+        { value: "auto", labelKey: "settings.display.demoTheme.auto" },
       ],
     },
   ],

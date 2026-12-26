@@ -23,8 +23,13 @@ export function useDragToScroll<T extends HTMLElement>() {
 
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType === "mouse" && event.button !== 0) return;
-      // A control that is dragged itself (a slider) or typed into keeps its own gesture.
-      if (event.target instanceof Element && event.target.closest("input, textarea, select")) return;
+      // A control that is dragged itself (a native input or Radix slider) or typed into keeps its own gesture.
+      if (
+        event.target instanceof Element &&
+        event.target.closest('input, textarea, select, [data-slot="slider"], [role="slider"]')
+      ) {
+        return;
+      }
       activePointer = event.pointerId;
       startY = event.clientY;
       startScrollTop = el.scrollTop;

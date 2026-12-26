@@ -16,9 +16,15 @@ function rowKind(element: HTMLElement): string {
   return element.dataset.settingsRowKind ?? "";
 }
 
-function stepDelta(key: string): number | null {
-  if (key === "ArrowRight" || key === "ArrowUp") return 1;
-  if (key === "ArrowLeft" || key === "ArrowDown") return -1;
+function horizontalStepDelta(key: string): 1 | -1 | null {
+  if (key === "ArrowRight") return 1;
+  if (key === "ArrowLeft") return -1;
+  return null;
+}
+
+function focusDelta(key: string): 1 | -1 | null {
+  if (key === "ArrowDown" || key === "ArrowRight") return 1;
+  if (key === "ArrowUp" || key === "ArrowLeft") return -1;
   return null;
 }
 
@@ -110,12 +116,13 @@ export function useSettingsNavigation({
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      const delta = stepDelta(event.key);
+      const horizontal = horizontalStepDelta(event.key);
+      if (horizontal !== null && stepFocused(horizontal)) {
+        event.preventDefault();
+        return;
+      }
+      const delta = focusDelta(event.key);
       if (delta !== null) {
-        if (stepFocused(delta as 1 | -1)) {
-          event.preventDefault();
-          return;
-        }
         event.preventDefault();
         focusIndex(currentIndex() + delta);
         return;

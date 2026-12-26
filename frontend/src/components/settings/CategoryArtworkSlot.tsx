@@ -1,8 +1,16 @@
+import { useMemo } from "react";
+import { AnimatePresence, motion, useReducedMotion, type Target } from "framer-motion";
+
 import { ModelStage } from "@/components/wireframe/ModelStage";
 import {
   SETTINGS_ARTWORK_PLACEHOLDER,
   SETTINGS_ARTWORK_SIZE,
 } from "@/constants/settings";
+import {
+  getSettingsArtworkVariants,
+  getSettingsTransitionDuration,
+  SETTINGS_TRANSITION_TOKENS,
+} from "@/lib/settings-transitions";
 
 export interface CategoryArtworkSlotProps {
   /** Resolved placeholder text, defaulting to the literal from the design. */
@@ -17,8 +25,21 @@ export interface CategoryArtworkSlotProps {
  * Which model is the schema's choice (`artwork` on the category), never this component's: it only
  * hands the id on. The square is sized from a constant so nothing reflows between categories, and a
  * category without a model (or a browser without WebGL) shows the text placeholder in the same box.
+ *
+ * Uses `AnimatePresence mode="wait"` so the outgoing WebGL context is disposed before the next
+ * model mounts (keeping at most one active WebGL canvas on Pi 5).
  */
 export function CategoryArtworkSlot({ label = SETTINGS_ARTWORK_PLACEHOLDER, model }: CategoryArtworkSlotProps) {
+  const reducedMotion = Boolean(useReducedMotion());
+  const variants = useMemo(() => {
+    const raw = getSettingsArtworkVariants(reducedMotion);
+    return {
+      enter: raw.enter as Target,
+      center: raw.center as Target,
+      exit: raw.exit as Target,
+    };
+  }, [reducedMotion]);
+
   const placeholder = (
     <div
       role="img"
@@ -28,9 +49,28 @@ export function CategoryArtworkSlot({ label = SETTINGS_ARTWORK_PLACEHOLDER, mode
       <span className="text-xl tracking-[0.3em] text-warm-100/30">{label}</span>
     </div>
   );
+
   return (
-    <div style={{ width: SETTINGS_ARTWORK_SIZE, height: SETTINGS_ARTWORK_SIZE }} className="shrink-0">
-      <ModelStage model={model} label={label} fallback={placeholder} className="h-full w-full" />
+    <div
+      style={{ width: SETTINGS_ARTWORK_SIZE, height: SETTINGS_ARTWORK_SIZE }}
+      className="relative shrink-0 overflow-hidden"
+    >
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={model ?? "__placeholder__"}
+          initial="enter"
+          animate="center"
+          exit="exit"
+          variants={variants}
+          transition={{
+            duration: getSettingsTransitionDuration(reducedMotion),
+            ease: SETTINGS_TRANSITION_TOKENS.ease,
+          }}
+          className="h-full w-full"
+        >
+          <ModelStage model={model} label={label} fallback={placeholder} className="h-full w-full" />
+        </motion.div>
+      </AnimatePresence>
     </div>
   );
 }

@@ -25,6 +25,8 @@ export interface PlannedField {
   /** Resolved label; falls back to the key's last segment when untranslated. */
   label: string;
   help?: string;
+  /** Resolved unit suffix for numeric fields (`slider` / `stepper`). */
+  unit?: string;
   /** For `select` fields: options with their labels already resolved. */
   options?: { value: string; label: string }[];
 }
@@ -145,6 +147,9 @@ function planField(
     label: resolveLabel(t, field.labelKey),
   };
   if (field.helpKey) planned.help = resolveLabel(t, field.helpKey);
+  if ((field.kind === "slider" || field.kind === "stepper") && field.unitKey) {
+    planned.unit = resolveLabel(t, field.unitKey);
+  }
   if (field.kind === "select") {
     planned.options = field.options.map((option) => ({
       value: option.value,
@@ -247,4 +252,40 @@ export function planCategories(
     rail,
     active: planCategory(activeCategory, values[activeCategory.id] ?? {}, t),
   };
+}
+
+/** Counts decimal places declared by a numeric step (handles scientific notation like `1e-4`). */
+function stepDecimals(step: number): number {
+  if (!Number.isFinite(step) || Number.isInteger(step)) return 0;
+  const text = step.toString().toLowerCase();
+  if (text.includes("e-")) {
+    const [mantissa, exp] = text.split("e-");
+    const frac = mantissa.split(".")[1]?.length ?? 0;
+    return frac + Number(exp);
+  }
+  return text.split(".")[1]?.length ?? 0;
+}
+
+/**
+ * Steps a numeric setting along its `min + n*step` lattice without IEEE-754 float drift
+ * (e.g. `44.6472 + 0.0001` stays `44.6473`, never `44.647300000000004`).
+ */
+export function stepNumericValue(
+  current: number,
+  min: number,
+  max: number,
+  step: number,
+  direction: -1 | 1,
+): number {
+  const steps = Math.round((current - min) / step) + direction;
+  const clamped = Math.min(max, Math.max(min, min + steps * step));
+  const decimals = stepDecimals(step);
+  return decimals > 0 ? Number(clamped.toFixed(decimals)) : Math.round(clamped);
+}
+
+/** Formats a numeric setting value to its declared step precision, with an optional resolved unit. */
+export function formatNumericValue(value: number, step: number, unit?: string): string {
+  const decimals = stepDecimals(step);
+  const formatted = decimals > 0 ? value.toFixed(decimals) : String(value);
+  return unit ? `${formatted} ${unit}` : formatted;
 }

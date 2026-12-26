@@ -5,9 +5,6 @@
  * from the backend schema, so this file must stay content-free (invariant I1).
  */
 
-/** Width reserved for the category rail, matching the design reference. */
-export const SETTINGS_RAIL_WIDTH = "w-[120px]";
-
 /** Side of the square reserved for the per-category artwork (design ref). */
 export const SETTINGS_ARTWORK_SIZE = 420;
 
