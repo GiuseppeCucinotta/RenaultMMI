@@ -35,7 +35,7 @@ export {
   type TripSummary,
   type TripSummaryCards,
   type TripTrend,
-} from "../../../services/shared/trip-types";
+} from "@shared/trip-types";
 
 export type TripMode = "service" | "mock" | "loading";
 

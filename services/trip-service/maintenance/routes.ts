@@ -5,7 +5,7 @@
  * Every change answers the list as it now stands, so the screen never has to work anything out.
  */
 
-import { HttpError, requireInteger, sendJson, type RouteContext, type RouteTable } from "../../shared/service-http.js";
+import { HttpError, requireInteger, sendJson, type RouteContext, type RouteTable } from "@shared/service-http.js";
 import {
   calendarDate, completeItem, describeList, isMaintenanceKind, MaintenanceInputError, newItem, patchItem, readOdometer,
   readPatch, type MaintenanceItem, type MaintenanceList,

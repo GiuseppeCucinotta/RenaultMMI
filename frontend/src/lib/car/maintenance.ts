@@ -8,13 +8,13 @@
 import {
   addMonths, isCalendarDate, LIMITS,
   type MaintenanceEntry, type MaintenanceItem, type MaintenanceList, type MaintenancePatch,
-} from "../../../../services/trip-service/maintenance/model";
+} from "@services/trip-service/maintenance/model";
 
 export {
   MAINTENANCE_KINDS, MaintenanceInputError,
   type MaintenanceEntry, type MaintenanceItem, type MaintenanceKind, type MaintenanceList, type MaintenancePatch,
   type MaintenanceStatus,
-} from "../../../../services/trip-service/maintenance/model";
+} from "@services/trip-service/maintenance/model";
 
 /** One change to the list, as `POST /api/maintenance` takes it. */
 export type MaintenanceChange =

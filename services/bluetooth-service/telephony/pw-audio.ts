@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import type { Logger } from "../../shared/logger.js";
+import type { Logger } from "@shared/logger.js";
 import { logger as defaultLogger } from "../logger.js";
 import type { CallAudioPort } from "./port.js";
 

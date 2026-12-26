@@ -5,6 +5,9 @@
     "types": ["node"],
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "paths": {
+      "@shared/*": ["./shared/*"]
+    },
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "isolatedModules": true,

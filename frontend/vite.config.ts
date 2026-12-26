@@ -85,6 +85,8 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(ROOT, "./src"),
+      "@shared": path.resolve(ROOT, "../services/shared"),
+      "@services": path.resolve(ROOT, "../services"),
     },
   },
   plugins: [

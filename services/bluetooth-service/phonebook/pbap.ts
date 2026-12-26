@@ -9,7 +9,7 @@
 import fsp from "node:fs/promises";
 import * as dbus from "dbus-next";
 import type { MessageBus } from "dbus-next";
-import { errorMessage, type Logger } from "../../shared/logger.js";
+import { errorMessage, type Logger } from "@shared/logger.js";
 import type { ObexBusFactory } from "../artwork.js";
 import { logger as defaultLogger } from "../logger.js";
 import type { PhonebookPort, PhonebookVersion } from "./port.js";

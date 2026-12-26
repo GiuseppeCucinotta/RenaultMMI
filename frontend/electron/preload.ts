@@ -1,5 +1,5 @@
 import { ipcRenderer, contextBridge } from "electron";
-import type { SystemInfo } from "../../services/shared/system-info";
+import type { SystemInfo } from "@shared/system-info";
 
 interface IpcRendererLike {
   on(channel: string, listener: (event: Electron.IpcRendererEvent, ...args: unknown[]) => void): void;

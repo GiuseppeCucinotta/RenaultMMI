@@ -8,11 +8,11 @@ import {
   allowedActions,
   canDial,
   pickActiveCallId,
-} from "../../../../services/bluetooth-service/telephony/model";
+} from "@services/bluetooth-service/telephony/model";
 import type {
   TelephonyCall,
   TelephonyCapabilities,
-} from "../../../../services/bluetooth-service/telephony/port";
+} from "@services/bluetooth-service/telephony/port";
 
 /**
  * The driver's requests plus the phone's side of a call (the mock's stand-in for

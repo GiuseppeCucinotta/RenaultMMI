@@ -40,7 +40,7 @@ import {
 import {
   FUEL_LEVEL_RAW_FULL as SHARED_FUEL_LEVEL_RAW_FULL,
   VEHICLE_LIGHT_IDS as SHARED_VEHICLE_LIGHT_IDS,
-} from "../../services/shared/vehicle-types";
+} from "@shared/vehicle-types";
 
 const withVehicle = (patch: Partial<VehicleState>): VehicleState => ({
   ...PARKED_VEHICLE,

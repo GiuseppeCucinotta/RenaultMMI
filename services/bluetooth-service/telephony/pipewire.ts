@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import * as dbus from "dbus-next";
 import type { MessageBus } from "dbus-next";
-import type { Logger } from "../../shared/logger.js";
+import type { Logger } from "@shared/logger.js";
 import { logger as defaultLogger } from "../logger.js";
 import {
   UnsupportedError,

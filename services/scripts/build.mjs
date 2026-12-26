@@ -38,7 +38,10 @@ for (const { name, entry } of services) {
     entry: { index: path.join(root, entry) },
     vite: {
       resolve: {
-        alias: { x11: X11_STUB },
+        alias: {
+          x11: X11_STUB,
+          "@shared": path.join(root, "shared"),
+        },
       },
       build: {
         outDir: path.join(root, "dist", name),
