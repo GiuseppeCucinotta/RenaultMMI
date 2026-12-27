@@ -32,6 +32,8 @@ export interface PlannedField {
   unit?: string;
   /** For `select` fields: options with their labels already resolved. */
   options?: { value: string; label: string }[];
+  /** For `text` fields: resolved placeholder text. */
+  placeholder?: string;
   /** For `subpage` fields: registered subpage id opened by SubpageHost. */
   subpageId?: string;
   /** For `subpage` fields: optional resolved right-side badge text. */
@@ -76,7 +78,7 @@ export type Translate = (key: string) => string;
 const IMPLICIT_GROUP_ID = "__ungrouped__";
 
 /** Trailing key segments that name a *role* rather than the item's id. */
-const ROLE_SUFFIXES = new Set(["label", "help", "title", "unit", "badge"]);
+const ROLE_SUFFIXES = new Set(["label", "help", "title", "unit", "badge", "placeholder"]);
 
 /**
  * Resolves a translation, degrading gracefully.
@@ -172,6 +174,9 @@ function planField(
       value: option.value,
       label: resolveLabel(t, option.labelKey),
     }));
+  }
+  if (field.kind === "text" && field.placeholderKey) {
+    planned.placeholder = resolveLabel(t, field.placeholderKey);
   }
   return planned;
 }

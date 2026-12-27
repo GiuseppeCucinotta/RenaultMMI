@@ -1,5 +1,15 @@
 import type { CategoryDef, FieldDef } from "../types.js";
 
+const driverName: FieldDef = {
+  id: "driverName",
+  kind: "text",
+  labelKey: "settings.system.driverName.label",
+  helpKey: "settings.system.driverName.help",
+  placeholderKey: "settings.system.driverName.placeholder",
+  default: "Giuseppe",
+  maxLength: 24,
+};
+
 const language: FieldDef = {
   id: "language",
   kind: "select",
@@ -93,7 +103,7 @@ export const systemCategory: CategoryDef = {
       id: "general",
       labelKey: "settings.system.group.general",
       artwork: "circuit",
-      fields: [language, carModelStyle, graphicsQuality],
+      fields: [driverName, language, carModelStyle, graphicsQuality],
     },
     {
       id: "power",
@@ -109,6 +119,7 @@ export const systemCategory: CategoryDef = {
     },
   ],
   fields: [
+    driverName,
     language,
     carModelStyle,
     graphicsQuality,

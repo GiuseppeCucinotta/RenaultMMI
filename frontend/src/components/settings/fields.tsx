@@ -11,13 +11,16 @@
  * arrows adjust `slider`/`stepper` rows and move focus everywhere else.
  */
 
-import type { ReactNode } from "react";
-import { ChevronRight, Minus, Plus } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { ChevronRight, Minus, Pencil, Plus } from "lucide-react";
 
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { Segmented } from "@/components/ui/segmented";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
+import { VirtualKeyboard } from "@/components/ui/virtual-keyboard";
 import {
   formatNumericValue,
   stepNumericValue,
@@ -29,6 +32,7 @@ import type {
   SliderField,
   StepperField,
   SubpageField,
+  TextField,
   ToggleField,
   ValueFieldDef,
 } from "@/types/settings";
@@ -304,6 +308,108 @@ function SubpageControl({
   );
 }
 
+function TextControl({ planned, onChange }: FieldProps<TextField>) {
+  const { t } = useI18n();
+  const { field, value, label, help, placeholder } = planned;
+  const current = typeof value === "string" ? value : field.default;
+  const disabled = field.readOnly === true;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(current);
+
+  const openEditor = () => {
+    if (disabled) return;
+    setDraft(current);
+    setEditing(true);
+  };
+
+  const clampDraft = (next: string) =>
+    field.maxLength !== undefined ? next.slice(0, field.maxLength) : next;
+
+  const commit = () => {
+    const normalized = clampDraft(draft).trim();
+    setEditing(false);
+    if (normalized !== current) {
+      onChange(normalized);
+    }
+  };
+
+  const modal =
+    editing && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={label}
+            className="fixed inset-0 z-50 flex flex-col justify-between bg-black/90 px-12 py-6 backdrop-blur-md"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="mx-auto flex w-full max-w-4xl items-center gap-4">
+              <div className="min-w-0 flex-1">
+                <p className="mb-1 text-xs uppercase tracking-[0.18em] text-warm-100/50">{label}</p>
+                <input
+                  type="text"
+                  value={draft}
+                  maxLength={field.maxLength}
+                  placeholder={placeholder}
+                  autoFocus
+                  onChange={(event) => setDraft(clampDraft(event.target.value))}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") commit();
+                    if (event.key === "Escape") setEditing(false);
+                  }}
+                  className="w-full rounded-xl border border-warm-500/40 bg-warm-950/90 px-4 py-2.5 text-xl text-warm-50 placeholder:text-warm-100/35 focus:border-warm-400 focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditing(false)}
+                className="mt-5 rounded-xl border border-white/15 bg-white/5 px-6 py-3 text-base font-medium text-warm-100 active:bg-white/15"
+              >
+                {t("settings.textEditor.cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={commit}
+                className="mt-5 rounded-xl border border-warm-400/60 bg-warm-500 px-7 py-3 text-base font-semibold text-warm-950 active:bg-warm-400"
+              >
+                {t("settings.textEditor.save")}
+              </button>
+            </div>
+            <div className="mx-auto w-full max-w-4xl">
+              <VirtualKeyboard
+                value={draft}
+                onChange={(next) => setDraft(clampDraft(next))}
+                onClose={() => setEditing(false)}
+                allowShift
+                compact
+              />
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
+  return (
+    <>
+      <FieldRow
+        planned={planned}
+        label={label}
+        help={help}
+        onRowClick={disabled ? undefined : openEditor}
+        control={
+          <span className="inline-flex max-w-52 items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-1.5 text-sm text-warm-50 transition-colors group-hover:border-warm-500/40">
+            <span className={cn("truncate", !current && "text-warm-100/40")}>
+              {current || placeholder || "--"}
+            </span>
+            <Pencil aria-hidden="true" className="size-3.5 shrink-0 text-warm-300/75" />
+          </span>
+        }
+      />
+      {modal}
+    </>
+  );
+}
+
 /** Defensive row for a `kind` this build does not know yet. */
 function UnsupportedControl({ planned }: { planned: PlannedField }) {
   return (
@@ -341,6 +447,10 @@ export function FieldRenderer({
     case "stepper":
       return (
         <StepperControl planned={planned as FieldProps<StepperField>["planned"]} onChange={onChange} />
+      );
+    case "text":
+      return (
+        <TextControl planned={planned as FieldProps<TextField>["planned"]} onChange={onChange} />
       );
     case "subpage":
       return (

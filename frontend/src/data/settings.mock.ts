@@ -655,6 +655,16 @@ const idleTimeoutMinutes: FieldDef = {
   showWhen: { field: "autoSuspendServices", equals: true },
 };
 
+const driverName: FieldDef = {
+  id: "driverName",
+  kind: "text",
+  labelKey: "settings.system.driverName.label",
+  helpKey: "settings.system.driverName.help",
+  placeholderKey: "settings.system.driverName.placeholder",
+  default: "Giuseppe",
+  maxLength: 24,
+};
+
 const systemWifi: FieldDef = {
   id: "systemWifi",
   kind: "subpage",
@@ -690,7 +700,7 @@ const systemCategory: CategoryDef = {
       id: "general",
       labelKey: "settings.system.group.general",
       artwork: "circuit",
-      fields: [language, carModelStyle, graphicsQuality],
+      fields: [driverName, language, carModelStyle, graphicsQuality],
     },
     {
       id: "power",
@@ -706,6 +716,7 @@ const systemCategory: CategoryDef = {
     },
   ],
   fields: [
+    driverName,
     language,
     carModelStyle,
     graphicsQuality,
@@ -787,6 +798,7 @@ export const MOCK_SETTINGS_STATE: SettingsState = {
       osdDurationSec: "3",
     },
     system: {
+      driverName: "Giuseppe",
       language: "it",
       carModelStyle: "wireframe",
       graphicsQuality: "high",

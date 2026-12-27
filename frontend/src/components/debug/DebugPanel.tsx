@@ -5,6 +5,7 @@ import { UdpPanel } from "./UdpPanel";
 import { VolumePanel } from "./VolumePanel";
 import { MediaFeedPanel } from "./MediaFeedPanel";
 import { PhonePanel } from "./PhonePanel";
+import { PowerPanel } from "./PowerPanel";
 import { VehiclePanel } from "./VehiclePanel";
 import { AboutPanel } from "./AboutPanel";
 import { LanguagePanel } from "./LanguagePanel";
@@ -53,6 +54,7 @@ export function DebugPanel() {
         <LanguagePanel />
         <MediaFeedPanel />
         <PhonePanel />
+        <PowerPanel />
         <VehiclePanel />
         <AboutPanel info={info} />
       </div>

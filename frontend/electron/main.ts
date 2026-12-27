@@ -374,6 +374,11 @@ ipcMain.on('debug-vehicle', (_event, vehicle: unknown) => {
   win?.webContents.send('debug-vehicle', vehicle)
 })
 
+// The debug panel's simulated power / ignition lifecycle events.
+ipcMain.on('debug-power', (_event, payload: unknown) => {
+  win?.webContents.send('debug-power', payload)
+})
+
 function buildServiceSpecs(): ServiceSpec[] {
   const settingsBaseUrl = `http://127.0.0.1:${SETTINGS_PORT}`
   const vehicleBaseUrl = `http://127.0.0.1:${VEHICLE_PORT}`

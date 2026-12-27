@@ -122,6 +122,17 @@ export function normalizeFieldValue(field: FieldDef, value: unknown): FieldValue
     return value;
   }
 
+  if (field.kind === "text") {
+    if (typeof value !== "string") {
+      throw new Error(`${describe(field)} expects a string`);
+    }
+    const trimmed = value.trim();
+    if (field.maxLength !== undefined && trimmed.length > field.maxLength) {
+      throw new Error(`${describe(field)} must be at most ${field.maxLength} characters`);
+    }
+    return trimmed;
+  }
+
   // Unreachable for the current union: keeps a future field kind from silently
   // validating instead of failing loudly.
   throw new Error(`unsupported field kind for ${(field as FieldDef).id}`);
@@ -184,6 +195,14 @@ export function assertValidField(field: FieldDef, category: CategoryDef): void {
 
   if (field.kind === "select" && field.options.length === 0) {
     throw new Error(`${describe(field)} has no options`);
+  }
+
+  if (
+    field.kind === "text" &&
+    field.maxLength !== undefined &&
+    (!Number.isInteger(field.maxLength) || field.maxLength <= 0)
+  ) {
+    throw new Error(`${describe(field)} has an invalid maxLength`);
   }
 
   // Also checks the default's type, lattice and option membership. An

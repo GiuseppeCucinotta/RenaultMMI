@@ -128,6 +128,7 @@ export const it: Messages = {
       confirmDelete: "Elimina?",
       noRoute: "Nessun percorso registrato per questo viaggio",
       mapLabel: "Percorso del viaggio selezionato",
+      mapAttribution: "© OpenStreetMap",
       startMarker: "Partenza",
       endMarker: "Arrivo",
     },
@@ -704,6 +705,11 @@ export const it: Messages = {
         power: "Energia e servizi",
         device: "Dispositivo e manutenzione",
       },
+      driverName: {
+        label: "Nome guidatore",
+        help: "Mostrato nel messaggio di benvenuto al risveglio dell'auto",
+        placeholder: "Inserisci nome",
+      },
       language: {
         label: "Lingua interfaccia",
         help: "Lingua usata in tutte le schermate del sistema",
@@ -743,6 +749,10 @@ export const it: Messages = {
         label: "Informazioni di sistema",
         help: "Temperature hardware, spazio su disco, versioni e stato servizi",
       },
+    },
+    textEditor: {
+      save: "Salva",
+      cancel: "Annulla",
     },
     subpages: {
       back: "Indietro",
@@ -848,6 +858,20 @@ export const it: Messages = {
         openNetwork: "Aperta",
         securedNetwork: "Protetta",
       },
+    },
+  },
+  power: {
+    welcome: {
+      greeting: "Bentornato, {name}.",
+      greetingGeneric: "Bentornato.",
+      fuel: "Livello serbatoio",
+      odometer: "Chilometri totali",
+    },
+    goodbye: {
+      title: "A presto.",
+      thisTrip: "Questo viaggio:",
+      tapToReturn: "Tocca per tornare alla schermata",
+      liters: "litri",
     },
   },
 };

@@ -934,3 +934,32 @@ test("subpage fields are omitted from values/persistence and rejected on PATCH w
     await fs.rm(storePath, { force: true });
   }
 });
+
+test("text fields trim whitespace, enforce maxLength, persist, and reset to default", async () => {
+  await withSettingsService({}, async ({ base }) => {
+    const initial = await apiGet<CategoryValuesBody>(`${base}/api/values/system`);
+    assert.equal(initial.status, 200);
+    assert.equal(initial.body.values.driverName, "Giuseppe");
+
+    const updated = await apiPatch<CategoryValuesBody>(`${base}/api/values/system`, {
+      values: { driverName: "  Marco  " },
+    });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.values.driverName, "Marco");
+
+    const tooLong = await apiPatch<ErrorBody>(`${base}/api/values/system`, {
+      values: { driverName: "A".repeat(25) },
+    });
+    assert.equal(tooLong.status, 400);
+    assert.match(tooLong.body.error, /driverName/);
+
+    const wrongType = await apiPatch<ErrorBody>(`${base}/api/values/system`, {
+      values: { driverName: 42 },
+    });
+    assert.equal(wrongType.status, 400);
+
+    const reset = await apiPost<CategoryValuesBody>(`${base}/api/values/system/reset`, {});
+    assert.equal(reset.status, 200);
+    assert.equal(reset.body.values.driverName, "Giuseppe");
+  });
+});

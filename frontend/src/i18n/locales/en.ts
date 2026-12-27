@@ -126,6 +126,7 @@ export const en = {
       confirmDelete: "Delete?",
       noRoute: "No route recorded for this trip",
       mapLabel: "Route of the selected trip",
+      mapAttribution: "© OpenStreetMap",
       startMarker: "Start",
       endMarker: "End",
     },
@@ -702,6 +703,11 @@ export const en = {
         power: "Power & services",
         device: "Device & maintenance",
       },
+      driverName: {
+        label: "Driver name",
+        help: "Shown in the welcome greeting when the vehicle wakes up",
+        placeholder: "Enter name",
+      },
       language: {
         label: "Interface language",
         help: "Language used across all screens of the head unit",
@@ -741,6 +747,10 @@ export const en = {
         label: "System info",
         help: "Hardware temperatures, storage, versions and service status",
       },
+    },
+    textEditor: {
+      save: "Save",
+      cancel: "Cancel",
     },
     subpages: {
       back: "Back",
@@ -846,6 +856,20 @@ export const en = {
         openNetwork: "Open",
         securedNetwork: "Secured",
       },
+    },
+  },
+  power: {
+    welcome: {
+      greeting: "Welcome back, {name}.",
+      greetingGeneric: "Welcome back.",
+      fuel: "Fuel level",
+      odometer: "Odometer",
+    },
+    goodbye: {
+      title: "See you later.",
+      thisTrip: "This trip:",
+      tapToReturn: "Tap anywhere to return",
+      liters: "liters",
     },
   },
 } as const;

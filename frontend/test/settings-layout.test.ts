@@ -585,3 +585,29 @@ test("resolveScrollActiveArtwork picks the group crossing 30% focus threshold wi
   assert.equal(resolveScrollActiveArtwork([], 0, 300, "car"), "car");
   assert.equal(resolveScrollActiveArtwork(entries, 0, 0, "car"), "car");
 });
+
+test("text fields carry stored value and resolved placeholder in the plan", () => {
+  const driverField: FieldDef = {
+    id: "driverName",
+    kind: "text",
+    labelKey: "settings.system.driverName.label",
+    placeholderKey: "settings.system.driverName.placeholder",
+    default: "Giuseppe",
+    maxLength: 24,
+  };
+
+  const plan = planCategories(
+    [category({ fields: [driverField] })],
+    "alpha",
+    { alpha: { driverName: "Elena" } },
+    dictionaryT({
+      "settings.system.driverName.label": "Driver name",
+      "settings.system.driverName.placeholder": "Enter name",
+    }),
+  );
+
+  const planned = plan.active!.groups[0].fields[0];
+  assert.equal(planned.value, "Elena");
+  assert.equal(planned.label, "Driver name");
+  assert.equal(planned.placeholder, "Enter name");
+});

@@ -13,6 +13,7 @@ import { DebugPanel } from "@/components/debug/DebugPanel";
 import { VolumeIndicator } from "@/components/VolumeIndicator";
 import { CallPill } from "@/components/phone/CallPill";
 import { CallCoordinator } from "@/components/phone/CallCoordinator";
+import { PowerLifecycleOverlay } from "@/components/power/PowerLifecycleOverlay";
 import { SettingsSync } from "@/components/SettingsSync";
 import { useBluetoothContext } from "@/context/bluetooth";
 import { useSettingsContext } from "@/context/settings";
@@ -31,6 +32,7 @@ import { DEFAULT_PLAYBACK_FEED, DEFAULT_SOURCE_FEED } from "@/data/media";
 import { useNowPlaying } from "@/hooks/useNowPlaying";
 import { useEntertainmentVolume } from "@/hooks/useEntertainmentVolume";
 import { setVehicle } from "@/hooks/useVehicle";
+import { setVehicleOdometerKm } from "@/hooks/usePowerLifecycle";
 import { onDebugVehicle } from "@/lib/car/debug-link";
 import { normalizeVehicle } from "@/lib/car/vehicle";
 import { checkVehicleHealth, getVehicleEndpoint, subscribeVehicle } from "@/services/vehicle";
@@ -79,6 +81,7 @@ function App() {
     });
   }, []);
 
+  const openHome = useCallback(() => navigate("home"), [navigate]);
   const openMedia = useCallback(() => navigate("media"), [navigate]);
   const openPhone = useCallback(() => navigate("phone"), [navigate]);
   const openCar = useCallback(() => navigate("car"), [navigate]);
@@ -151,6 +154,7 @@ function App() {
         if (cancelled || !serviceState.connected) return;
         if (Date.now() < debugOverrideUntilRef.current) return;
         setVehicle(normalizeVehicle(serviceState.vehicle));
+        setVehicleOdometerKm(serviceState.odometerKm);
       });
     };
 
@@ -238,6 +242,7 @@ function App() {
         <VolumeIndicator suppressed={callInProgress} />
         <CallPill view={activeView} onOpen={openPhone} />
         <CallCoordinator />
+        <PowerLifecycleOverlay reducedMotion={reducedMotion} onWake={openHome} />
         <SettingsSync />
       </div>
     </MotionConfig>

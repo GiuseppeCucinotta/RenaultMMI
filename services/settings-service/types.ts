@@ -68,6 +68,13 @@ export interface StepperField extends FieldBase {
   unitKey?: string;
 }
 
+export interface TextField extends FieldBase {
+  kind: "text";
+  default: string;
+  maxLength?: number;
+  placeholderKey?: string;
+}
+
 export interface SubpageField {
   id: string;
   kind: "subpage";
@@ -81,7 +88,7 @@ export interface SubpageField {
   showWhen?: ShowWhen;
 }
 
-export type ValueFieldDef = ToggleField | SliderField | SelectField | StepperField;
+export type ValueFieldDef = ToggleField | SliderField | SelectField | StepperField | TextField;
 export type FieldDef = ValueFieldDef | SubpageField;
 export type FieldKind = FieldDef["kind"];
 
