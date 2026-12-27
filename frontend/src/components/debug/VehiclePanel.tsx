@@ -131,9 +131,21 @@ function Odometer() {
  * A made-up car for the Car app: nothing in the main window reads the real one yet, so this panel
  * is the only thing that moves the model. Every change is the whole state, sent to the main window.
  */
+const REAR_SENSOR_LABELS = ["Rear L2 (outer)", "Rear L1 (inner)", "Rear R1 (inner)", "Rear R2 (outer)"] as const;
+const SENSOR_SLIDER_MAX = 160; // 160 = clear (> 150 cm)
+
+type PdcPresetId = "clear" | "approaching" | "cornerLeft" | "critical";
+const PDC_PRESETS: Record<PdcPresetId, { label: string; rear: [number | null, number | null, number | null, number | null] }> = {
+  clear: { label: "Clear", rear: [null, null, null, null] },
+  approaching: { label: "Approaching", rear: [135, 110, 115, 140] },
+  cornerLeft: { label: "Obstacle left", rear: [42, 68, 125, null] },
+  critical: { label: "Critical stop", rear: [58, 28, 24, 62] },
+};
+
 export function VehiclePanel() {
   const vehicle = useVehicle();
   const [driving, setDriving] = useState(false);
+  const [parkingSim, setParkingSim] = useState(false);
   const issues = vehicleIssues(vehicle).length;
   const wheelSlipDelta =
     vehicle.wheelSpeedsKmh === null
@@ -143,6 +155,7 @@ export function VehiclePanel() {
   // "Live drive": the readings sway on their own, as they would on the road.
   useEffect(() => {
     if (!driving) return;
+    setParkingSim(false);
     const started = performance.now();
     const tick = () => apply(driveAt(getVehicle(), (performance.now() - started) / 1000));
     tick();
@@ -150,9 +163,62 @@ export function VehiclePanel() {
     return () => window.clearInterval(timer);
   }, [driving]);
 
+  // "Reverse maneuver": sweeps steering and approaches an obstacle from 160 cm -> 22 cm.
+  useEffect(() => {
+    if (!parkingSim) return;
+    setDriving(false);
+    const started = performance.now();
+    const tick = () => {
+      const elapsed = (performance.now() - started) / 1000;
+      const cycle = (elapsed % 12) / 12; // 12 s loop
+      const baseDist = Math.round(160 - cycle * 138);
+      const steer = Math.round(Math.sin(elapsed * 0.7) * 380);
+      const skew = Math.round((steer / 380) * 18);
+      const clampDist = (d: number) => (d > 150 ? null : Math.max(18, d));
+      const current = getVehicle();
+      apply({
+        ...current,
+        engineRunning: true,
+        parkingBrake: false,
+        reverseGear: true,
+        speedKmh: 4,
+        steeringAngleDeg: steer,
+        parkingSensors: {
+          rear: [
+            clampDist(baseDist + 22 - skew),
+            clampDist(baseDist - Math.round(skew * 0.4)),
+            clampDist(baseDist + Math.round(skew * 0.4)),
+            clampDist(baseDist + 22 + skew),
+          ],
+        },
+      });
+    };
+    tick();
+    const timer = window.setInterval(tick, 200);
+    return () => window.clearInterval(timer);
+  }, [parkingSim]);
+
   const preset = (id: VehiclePresetId) => {
     setDriving(false);
+    setParkingSim(false);
     apply(VEHICLE_PRESETS[id]);
+  };
+
+  const rearSensors = vehicle.parkingSensors?.rear ?? [null, null, null, null];
+  const updateRearSensor = (index: number, sliderValue: number) => {
+    setParkingSim(false);
+    const nextRear: [number | null, number | null, number | null, number | null] = [
+      rearSensors[0],
+      rearSensors[1],
+      rearSensors[2],
+      rearSensors[3],
+    ];
+    nextRear[index] = sliderValue >= SENSOR_SLIDER_MAX ? null : sliderValue;
+    const allClear = nextRear.every((v) => v === null);
+    apply({
+      ...vehicle,
+      parkingSensors: allClear ? null : { rear: nextRear },
+    });
   };
 
   return (
@@ -170,6 +236,7 @@ export function VehiclePanel() {
           <Chip key={id} label={PRESET_LABEL[id]} on={false} onClick={() => preset(id)} />
         ))}
         <Chip label="Live drive" on={driving} onClick={() => setDriving((on) => !on)} />
+        <Chip label="Reverse maneuver" on={parkingSim} onClick={() => setParkingSim((on) => !on)} />
       </Group>
 
       <Group title="Doors">
@@ -330,6 +397,58 @@ export function VehiclePanel() {
           </label>
         </div>
         <Odometer />
+
+        {/* Parking Distance Control (PDC) rear sensor simulator */}
+        <div className="space-y-3 border-t border-white/10 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[10px] uppercase tracking-wider text-white/40">
+              Parking sensors (PDC rear)
+            </h3>
+            <div className="flex flex-wrap gap-1.5">
+              {(Object.keys(PDC_PRESETS) as PdcPresetId[]).map((presetId) => (
+                <Chip
+                  key={presetId}
+                  label={PDC_PRESETS[presetId].label}
+                  on={false}
+                  onClick={() => {
+                    setParkingSim(false);
+                    const rear = PDC_PRESETS[presetId].rear;
+                    apply({
+                      ...vehicle,
+                      parkingSensors: presetId === "clear" ? null : { rear },
+                    });
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-x-6 gap-y-3">
+            {REAR_SENSOR_LABELS.map((label, idx) => {
+              const cm = rearSensors[idx];
+              return (
+                <label key={label} className="flex flex-col gap-1.5">
+                  <span className="flex items-baseline justify-between text-[10px] uppercase tracking-wider text-white/40">
+                    {label}
+                    <span className="font-mono text-xs normal-case text-warm-100">
+                      {cm === null ? "Clear" : `${cm} cm`}
+                    </span>
+                  </span>
+                  <input
+                    type="range"
+                    min={15}
+                    max={SENSOR_SLIDER_MAX}
+                    step={5}
+                    value={cm ?? SENSOR_SLIDER_MAX}
+                    disabled={parkingSim}
+                    onChange={(event) => updateRearSensor(idx, Number(event.target.value))}
+                    className="w-full accent-warm-500 disabled:opacity-40"
+                  />
+                </label>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </section>
   );

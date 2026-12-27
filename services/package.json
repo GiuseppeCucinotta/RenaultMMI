@@ -9,7 +9,8 @@
     "watch": "node scripts/build.mjs --watch",
     "typecheck": "tsc",
     "test": "node --import tsx --test test/*.test.ts",
-    "bluetooth:debug": "tsx bluetooth-service/index.ts"
+    "bluetooth:debug": "tsx bluetooth-service/index.ts",
+    "map:prefetch": "tsx trip-service/map/prefetch-cli.ts"
   },
   "dependencies": {
     "dbus-next": "^0.10.2",

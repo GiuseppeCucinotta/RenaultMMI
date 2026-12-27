@@ -143,6 +143,8 @@ export class EntertainmentVolumeController extends EventEmitter {
   private readonly playback?: PlaybackPort
   private readonly stepCallVolume?: (delta: number) => Promise<void>
   private interrupted = false
+  private ducked = false
+  private duckingAttenuationPct = 70
   private resumeSourceId: string | null = null
 
   constructor(options: {
@@ -271,6 +273,38 @@ export class EntertainmentVolumeController extends EventEmitter {
     return this.interrupted
   }
 
+  isDucked(): boolean {
+    return this.ducked
+  }
+
+  getDuckingAttenuationPct(): number {
+    return this.duckingAttenuationPct
+  }
+
+  /**
+   * Temporarily attenuates the active entertainment source (e.g. during a
+   * parking maneuver) by `attenuationPct` (`0 … 100 %`, default `70 %`)
+   * without changing the user-facing volume or touching system/master volume.
+   * Idempotent for identical `(active, attenuationPct)` pairs.
+   */
+  setDucking(active: boolean, attenuationPct?: number): Promise<EntertainmentVolumeState> {
+    return this.enqueue(async () => {
+      const nextAttenuation =
+        attenuationPct !== undefined && Number.isFinite(attenuationPct)
+          ? Math.max(0, Math.min(100, Math.round(attenuationPct)))
+          : this.duckingAttenuationPct
+      if (active === this.ducked && nextAttenuation === this.duckingAttenuationPct) {
+        return this.getState()
+      }
+      this.ducked = active
+      this.duckingAttenuationPct = nextAttenuation
+      if (!this.interrupted) {
+        await this.applyVolume()
+      }
+      return this.getState()
+    })
+  }
+
   /**
    * A call (or voice assistant session) is taking over the audio path. Pauses
    * the active source if it is playing and resumes it afterwards, but only if
@@ -305,6 +339,9 @@ export class EntertainmentVolumeController extends EventEmitter {
             console.error(`[entertainment] failed to resume ${resume}:`, error instanceof Error ? error.message : error)
           }
         }
+        if (this.ducked) {
+          await this.applyVolume()
+        }
       }
       return this.getState()
     })
@@ -333,8 +370,12 @@ export class EntertainmentVolumeController extends EventEmitter {
 
   private async applyVolume(): Promise<void> {
     const backend = this.sourceBackends[this.activeSourceId] ?? this.defaultBackend
+    const basePercent = percentFromEntertainment(this.volume)
+    const retainRatio = (100 - this.duckingAttenuationPct) / 100
+    const effectivePercent =
+      this.ducked && !this.interrupted ? Math.round(basePercent * retainRatio) : basePercent
     try {
-      await backend.apply(percentFromEntertainment(this.volume))
+      await backend.apply(effectivePercent)
     } catch (error) {
       console.error('[entertainment] failed to apply volume:', error instanceof Error ? error.message : error)
     }

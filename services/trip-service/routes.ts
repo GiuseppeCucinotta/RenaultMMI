@@ -11,6 +11,7 @@
  */
 
 import {
+  CORS_HEADERS,
   HttpError,
   requireBoolean,
   requireInteger,
@@ -27,6 +28,8 @@ import type { TripQueryService } from "./query.js";
 import type { TripEngine } from "./trip/engine.js";
 import type { TripStore } from "./store/store.js";
 import type { TripPreferences } from "./types.js";
+import { validateTileCoords, type TileCache } from "./map/tile-cache.js";
+import type { TilePrefetcher } from "./map/tile-prefetcher.js";
 import {
   SCENARIOS,
   DriveSimulator,
@@ -52,6 +55,14 @@ export interface TripRouteDeps {
   onDataChange?: () => void;
   /** Every vehicle sample's odometer goes here too: maintenance deadlines in kilometres follow it. */
   observeOdometer: (km: number | null) => void;
+  /** Whether a location source (real `gpsd` or simulator) is attached. */
+  locationAttached: () => boolean;
+  /** Whether the live `gpsd` adapter is connected (or the simulator is active). */
+  gpsConnected: () => boolean;
+  /** Optional persistent OSM map tile proxy/cache. */
+  tileCache?: TileCache | null;
+  /** Optional background tile prefetcher. */
+  tilePrefetcher?: TilePrefetcher | null;
   logger: { log(message: string): void; warn(message: string): void };
 }
 
@@ -253,13 +264,18 @@ export function createTripRoutes(deps: TripRouteDeps): RouteTable {
       sendJson(ctx.res, 200, {
         ...ingest,
         simulation: deps.simulator() !== null,
-        locationAttached: true,
+        locationAttached: deps.locationAttached(),
+        gpsConnected: deps.gpsConnected(),
         pendingRefuels: deps.store.countPendingRefuels(),
         tripCount: deps.store.tripCount(),
         preferences: deps.preferences(),
         live: deps.engine.activeTotals(),
       });
     },
+
+    /* ------------------------------ map tiles ---------------------------- */
+
+    map: (ctx) => handleMap(ctx, deps),
   };
 
   if (deps.devMode) {
@@ -540,4 +556,76 @@ async function handleDev(ctx: RouteContext, deps: TripRouteDeps): Promise<void> 
   }
 
   throw new HttpError(404, `unknown dev resource "${action}"`);
+}
+
+/** Parses `/api/map/tiles/:z/:x/:y(.png)?`, `/api/map/status`, `/api/map/prefetch`. */
+async function handleMap(ctx: RouteContext, deps: TripRouteDeps): Promise<void> {
+  const sub = ctx.parts[2];
+
+  if (sub === "tiles") {
+    requireMethod(ctx, "GET");
+    const cache = deps.tileCache;
+    if (!cache) throw new HttpError(404, "map tile cache not configured");
+
+    const rawZ = ctx.parts[3];
+    const rawX = ctx.parts[4];
+    const rawY = ctx.parts[5]?.replace(/\.png$/i, "");
+    if (!rawZ || !rawX || !rawY || ctx.parts[6] !== undefined) {
+      throw new HttpError(400, "tile path must be /api/map/tiles/:z/:x/:y");
+    }
+
+    const z = Number(rawZ);
+    const x = Number(rawX);
+    const y = Number(rawY);
+    if (!validateTileCoords(z, x, y)) {
+      throw new HttpError(400, `invalid tile coordinates ${rawZ}/${rawX}/${rawY}`);
+    }
+
+    const tile = await cache.getTile(z, x, y);
+    if (!tile) {
+      throw new HttpError(
+        cache.hasUpstream ? 502 : 404,
+        "map tile unavailable",
+      );
+    }
+
+    ctx.res.writeHead(200, {
+      "Content-Type": tile.contentType,
+      "Content-Length": tile.data.byteLength,
+      "Cache-Control": "public, max-age=604800",
+      "X-Tile-Cache": tile.cacheStatus,
+      ...CORS_HEADERS,
+    });
+    ctx.res.end(tile.data);
+    return;
+  }
+
+  if (sub === "status") {
+    requireMethod(ctx, "GET");
+    const cache = deps.tileCache;
+    const stats = cache ? await cache.stats() : null;
+    sendJson(ctx.res, 200, {
+      cache: stats,
+      prefetch: deps.tilePrefetcher?.status() ?? null,
+    });
+    return;
+  }
+
+  if (sub === "prefetch") {
+    requireMethod(ctx, "POST");
+    if (!deps.tilePrefetcher) {
+      throw new HttpError(404, "map tile prefetcher not configured");
+    }
+    const wait = ctx.url.searchParams.get("wait") === "1";
+    if (wait) {
+      const result = await deps.tilePrefetcher.runOnce();
+      sendJson(ctx.res, 200, { ok: true, prefetch: result });
+      return;
+    }
+    void deps.tilePrefetcher.runOnce();
+    sendJson(ctx.res, 202, { ok: true, prefetch: deps.tilePrefetcher.status() });
+    return;
+  }
+
+  throw new HttpError(404, `unknown map resource "${sub ?? ""}"`);
 }

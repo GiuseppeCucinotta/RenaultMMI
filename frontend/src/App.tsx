@@ -13,6 +13,7 @@ import { DebugPanel } from "@/components/debug/DebugPanel";
 import { VolumeIndicator } from "@/components/VolumeIndicator";
 import { CallPill } from "@/components/phone/CallPill";
 import { CallCoordinator } from "@/components/phone/CallCoordinator";
+import { ParkingCoordinator } from "@/components/parking/ParkingCoordinator";
 import { PowerLifecycleOverlay } from "@/components/power/PowerLifecycleOverlay";
 import { SettingsSync } from "@/components/SettingsSync";
 import { useBluetoothContext } from "@/context/bluetooth";
@@ -55,6 +56,7 @@ function App() {
   const [isDebug, setIsDebug] = useState(window.location.hash.startsWith('#/debug'));
   const [playbackFeed, setPlaybackFeed] = useState<CurrentPlaybackFeed>(DEFAULT_PLAYBACK_FEED);
   const [sourceFeed, setSourceFeed] = useState<SourceFeed>(DEFAULT_SOURCE_FEED);
+  const [parkingOpenRequest, setParkingOpenRequest] = useState(0);
   const nowPlaying = useNowPlaying(sourceFeed.selectedSourceId, sourceFeed.sources);
   const { setActiveSource } = useEntertainmentVolume();
   const { state: bluetoothState } = useBluetoothContext();
@@ -88,6 +90,8 @@ function App() {
   const openTripComputer = useCallback(() => navigate("trip-computer"), [navigate]);
   const openTripHistory = useCallback(() => navigate("trip-history"), [navigate]);
 
+  const openParking = useCallback(() => setParkingOpenRequest((n) => n + 1), []);
+
   const homeApps = useMemo(() => {
     const targets: Record<string, NavId> = {
       fuel: "trip-computer",
@@ -95,10 +99,13 @@ function App() {
       settings: "settings",
     };
     return DEFAULT_APPS.map((app) => {
+      if (app.id === "parking") {
+        return { ...app, onClick: openParking };
+      }
       const target = targets[app.id];
       return target ? { ...app, onClick: () => navigate(target) } : app;
     });
-  }, [navigate]);
+  }, [navigate, openParking]);
 
   useEffect(() => {
     const ipc = window.ipcRenderer;
@@ -240,6 +247,7 @@ function App() {
           </div>
         </main>
         <VolumeIndicator suppressed={callInProgress} />
+        <ParkingCoordinator manualOpenRequest={parkingOpenRequest} reducedMotion={reducedMotion} />
         <CallPill view={activeView} onOpen={openPhone} />
         <CallCoordinator />
         <PowerLifecycleOverlay reducedMotion={reducedMotion} onWake={openHome} />

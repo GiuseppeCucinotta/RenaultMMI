@@ -1,4 +1,5 @@
 import { AudioAdvancedSubpage } from "./AudioAdvancedSubpage";
+import { ParkingSoundSubpage } from "./ParkingSoundSubpage";
 import { registerSettingsSubpage } from "./registry";
 import { SystemInfoSubpage } from "./SystemInfoSubpage";
 import { SystemUpdatesSubpage } from "./SystemUpdatesSubpage";
@@ -27,4 +28,11 @@ registerSettingsSubpage({
   layout: "wide",
   customHeader: true,
   Component: AudioAdvancedSubpage,
+});
+
+registerSettingsSubpage({
+  id: "parking-sound",
+  layout: "wide",
+  customHeader: true,
+  Component: ParkingSoundSubpage,
 });

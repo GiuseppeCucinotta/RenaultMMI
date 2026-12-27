@@ -316,6 +316,17 @@ ipcMain.handle('entertainment:set-interrupted', (_event, payload: { active?: unk
   entertainment.setInterrupted(payload?.active === true),
 )
 
+ipcMain.handle(
+  'entertainment:set-ducking',
+  (_event, payload: { active?: unknown; attenuationPct?: unknown }) => {
+    const pct =
+      typeof payload?.attenuationPct === 'number' && Number.isFinite(payload.attenuationPct)
+        ? payload.attenuationPct
+        : undefined
+    return entertainment.setDucking(payload?.active === true, pct)
+  },
+)
+
 ipcMain.handle('entertainment:step-volume', (_event, payload: { delta?: unknown }) => {
   const delta = Number(payload?.delta)
   if (!Number.isFinite(delta)) return entertainment.getState()
@@ -387,6 +398,20 @@ function buildServiceSpecs(): ServiceSpec[] {
     SETTINGS_BASE_URL: settingsBaseUrl,
     VEHICLE_BASE_URL: vehicleBaseUrl,
     TRIP_DB_PATH: TRIP_DB_PATH || path.join(app.getPath('userData'), 'trips.db'),
+    TRIP_TILE_CACHE_DIR:
+      process.env.TRIP_TILE_CACHE_DIR || path.join(app.getPath('userData'), 'tile-cache'),
+    ...(process.env.TRIP_MAP_TILE_URL !== undefined
+      ? { TRIP_MAP_TILE_URL: process.env.TRIP_MAP_TILE_URL }
+      : {}),
+    ...(process.env.TRIP_TILE_PREFETCH !== undefined
+      ? { TRIP_TILE_PREFETCH: process.env.TRIP_TILE_PREFETCH }
+      : {}),
+    ...(process.env.TRIP_GPSD_HOST !== undefined
+      ? { TRIP_GPSD_HOST: process.env.TRIP_GPSD_HOST }
+      : !isDev
+        ? { TRIP_GPSD_HOST: '127.0.0.1' }
+        : {}),
+    ...(process.env.TRIP_GPSD_PORT ? { TRIP_GPSD_PORT: process.env.TRIP_GPSD_PORT } : {}),
   }
   if (isDev && process.env.TRIP_DEV_SIMULATE === undefined) {
     tripEnv.TRIP_DEV_SIMULATE = '1'

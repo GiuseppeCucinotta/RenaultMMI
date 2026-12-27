@@ -29,10 +29,13 @@ import { staticPreferences } from "./settings/client.js";
 import { HttpSettingsProvider } from "./settings/client.js";
 import { createMaintenanceRoutes, currentMaintenance } from "./maintenance/routes.js";
 import { MaintenanceStore } from "./maintenance/store.js";
+import { TileCache } from "./map/tile-cache.js";
+import { TilePrefetcher } from "./map/tile-prefetcher.js";
 import { TripQueryService } from "./query.js";
 import { createTripRoutes } from "./routes.js";
 import { TripStore } from "./store/store.js";
 import { TripEngine, shutdownEngine } from "./trip/engine.js";
+import { GpsdLocationSource } from "./telemetry/gpsd-client.js";
 import { createSimulatedSources, DriveSimulator } from "./telemetry/simulator.js";
 import type { TelemetrySource, LocationSource } from "./ports.js";
 import type { TripIngestStatus, TripState } from "./types.js";
@@ -56,6 +59,10 @@ export interface TripServiceOptions {
   settingsBaseUrl?: string;
   /** Overrides the config's simulation flag, for tests. */
   simulate?: boolean;
+  /** Injectable tile cache (tests pass a temp dir + fake fetcher, or `null` to disable). */
+  tileCache?: TileCache | null;
+  /** Injectable background tile prefetcher (tests may pass `null` to disable). */
+  tilePrefetcher?: TilePrefetcher | null;
   /** The present instant, for what depends on today's date (maintenance deadlines). Tests pin it. */
   now?: () => Date;
 }
@@ -75,6 +82,8 @@ export class TripService extends BaseMediaService<TripState> {
   private simulator: DriveSimulator | null = null;
   private readonly ownsStore: boolean;
   private readonly maintenance: MaintenanceStore;
+  private readonly tileCache: TileCache | null;
+  private readonly tilePrefetcher: TilePrefetcher | null;
   private readonly now: () => Date;
   /** Moves with every change to the maintenance list or the odometer; open screens refetch on it. */
   private maintenanceRevision = 0;
@@ -134,8 +143,42 @@ export class TripService extends BaseMediaService<TripState> {
       maxOdometerJumpKm: config.maxOdometerJumpKm,
       refuelDeltaLiters: config.refuelDeltaLiters,
       flushIntervalMs: config.flushIntervalMs,
-      onChange: () => this.broadcast(),
+      onChange: () => {
+        this.broadcast();
+        this.tilePrefetcher?.scheduleSync();
+      },
     });
+
+    if (options.tileCache !== undefined) {
+      this.tileCache = options.tileCache;
+    } else if (config.tileCacheDir) {
+      this.tileCache = new TileCache({
+        cacheDir: config.tileCacheDir,
+        upstreamUrl: config.tileUpstreamUrl ?? null,
+        maxBytes: config.tileCacheMaxBytes,
+        ttlMs: config.tileCacheTtlMs,
+        logger,
+      });
+    } else {
+      this.tileCache = null;
+    }
+
+    if (options.tilePrefetcher !== undefined) {
+      this.tilePrefetcher = options.tilePrefetcher;
+    } else if (this.tileCache && config.tilePrefetchEnabled) {
+      this.tilePrefetcher = new TilePrefetcher({
+        cache: this.tileCache,
+        store: this.store,
+        query: this.query,
+        preferences: () => this.engine.preferencesSnapshot,
+        enabled: true,
+        intervalMs: config.tilePrefetchIntervalMs,
+        homeRadiusKm: config.tilePrefetchHomeRadiusKm,
+        logger,
+      });
+    } else {
+      this.tilePrefetcher = null;
+    }
 
     this.telemetry = options.telemetry ?? null;
     this.location = options.location ?? null;
@@ -143,8 +186,10 @@ export class TripService extends BaseMediaService<TripState> {
     const simulate = options.simulate ?? config.simulate;
     this.ingestStatus = {
       lastSampleAt: null,
+      lastLocationAt: null,
       simulation: simulate,
       locationAttached: false,
+      gpsConnected: false,
       vehicleSamples: 0,
       locationSamples: 0,
       activeTripId: null,
@@ -174,9 +219,11 @@ export class TripService extends BaseMediaService<TripState> {
     this.location?.onSample((sample) => this.engine.ingestLocation(sample));
     this.telemetry?.start();
     this.location?.start();
+    this.tilePrefetcher?.start();
     this.ingestStatus = {
       ...this.ingestStatus,
       locationAttached: this.location !== null,
+      gpsConnected: this.isGpsConnected(),
     };
     this.logger.log(
       `database: ${this.config.dbPath}${this.config.simulate ? " (dev simulator attached)" : ""}`,
@@ -184,6 +231,7 @@ export class TripService extends BaseMediaService<TripState> {
   }
 
   protected onStop(): void {
+    this.tilePrefetcher?.stop();
     this.settingsClient?.stop();
     shutdownEngine(
       this.engine,
@@ -209,12 +257,14 @@ export class TripService extends BaseMediaService<TripState> {
     this.telemetry?.stop();
     this.location?.stop();
     this.simulator?.stop();
+    this.tilePrefetcher?.stop();
   }
 
   protected onResume(): void {
     this.telemetry?.start();
     this.location?.start();
     this.simulator?.start();
+    this.tilePrefetcher?.start();
   }
 
   /** Keep the service awake while real telemetry arrived within this window. */
@@ -246,9 +296,11 @@ export class TripService extends BaseMediaService<TripState> {
       database: this.config.dbPath,
       simulation: this.simulator !== null,
       locationAttached: this.location !== null,
+      gpsConnected: this.isGpsConnected(),
       vehicleSamples: status.vehicleSamples,
       locationSamples: status.locationSamples,
       lastSampleAt: status.lastSampleAt,
+      lastLocationAt: status.lastLocationAt,
       tripCount: this.store.tripCount(),
       pendingRefuels: this.store.countPendingRefuels(),
     };
@@ -260,6 +312,7 @@ export class TripService extends BaseMediaService<TripState> {
       ...this.ingestStatus,
       ...ingest,
       locationAttached: this.location !== null,
+      gpsConnected: this.isGpsConnected(),
       simulation: this.simulator !== null,
       pendingRefuels: this.store.countPendingRefuels(),
     };
@@ -298,14 +351,25 @@ export class TripService extends BaseMediaService<TripState> {
       onDataChange: () => {
         this.dataRevision += 1;
         this.broadcast();
+        this.tilePrefetcher?.scheduleSync();
       },
       observeOdometer: (km) => this.observeOdometer(km),
+      locationAttached: () => this.location !== null,
+      gpsConnected: () => this.isGpsConnected(),
+      tileCache: this.tileCache,
+      tilePrefetcher: this.tilePrefetcher,
       logger: this.logger,
     });
     return { ...trips, ...maintenance };
   }
 
   /* ------------------------------- internals ----------------------------- */
+
+  private isGpsConnected(): boolean {
+    if (this.simulator !== null) return true;
+    if (this.location instanceof GpsdLocationSource) return this.location.isConnected;
+    return this.location !== null;
+  }
 
   private maintenanceState(): TripState["maintenance"] {
     const list = currentMaintenance({ store: this.maintenance, now: this.now });

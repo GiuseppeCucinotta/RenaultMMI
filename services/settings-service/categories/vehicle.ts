@@ -1,3 +1,13 @@
+import {
+  DEFAULT_PARKING_SETTINGS,
+  PARKING_DUCKING_MAX,
+  PARKING_DUCKING_MIN,
+  PARKING_PITCH_MAX,
+  PARKING_PITCH_MIN,
+  PARKING_SOUND_IDS,
+  PARKING_VOLUME_MAX,
+  PARKING_VOLUME_MIN,
+} from "../../shared/parking-audio.js";
 import type { CategoryDef, FieldDef } from "../types.js";
 
 const tankCapacityLiters: FieldDef = {
@@ -108,6 +118,97 @@ const clusterAutoDoorLock: FieldDef = {
   default: true,
 };
 
+/* ---------- Parking Assist (PDC) & subpage-scoped sound settings ---------- */
+
+const parkingAutoOpen: FieldDef = {
+  id: "parkingAutoOpen",
+  kind: "toggle",
+  labelKey: "settings.vehicle.parkingAutoOpen.label",
+  helpKey: "settings.vehicle.parkingAutoOpen.help",
+  default: DEFAULT_PARKING_SETTINGS.autoOpen,
+};
+
+const parkingAudioDucking: FieldDef = {
+  id: "parkingAudioDucking",
+  kind: "toggle",
+  labelKey: "settings.vehicle.parkingAudioDucking.label",
+  helpKey: "settings.vehicle.parkingAudioDucking.help",
+  default: DEFAULT_PARKING_SETTINGS.audioDucking,
+};
+
+const parkingAudioDuckingPct: FieldDef = {
+  id: "parkingAudioDuckingPct",
+  kind: "slider",
+  labelKey: "settings.vehicle.parkingAudioDuckingPct.label",
+  helpKey: "settings.vehicle.parkingAudioDuckingPct.help",
+  default: DEFAULT_PARKING_SETTINGS.audioDuckingPct,
+  min: PARKING_DUCKING_MIN,
+  max: PARKING_DUCKING_MAX,
+  step: 5,
+  unitKey: "%",
+  showWhen: { field: "parkingAudioDucking", equals: true },
+};
+
+const parkingGuidelinesDefault: FieldDef = {
+  id: "parkingGuidelinesDefault",
+  kind: "toggle",
+  labelKey: "settings.vehicle.parkingGuidelinesDefault.label",
+  helpKey: "settings.vehicle.parkingGuidelinesDefault.help",
+  default: DEFAULT_PARKING_SETTINGS.guidelinesDefault,
+};
+
+const parkingSoundConfig: FieldDef = {
+  id: "parkingSoundConfig",
+  kind: "subpage",
+  labelKey: "settings.vehicle.parkingSoundConfig.label",
+  helpKey: "settings.vehicle.parkingSoundConfig.help",
+  subpageId: "parking-sound",
+};
+
+const parkingSoundEnabled: FieldDef = {
+  id: "parkingSoundEnabled",
+  kind: "toggle",
+  labelKey: "settings.subpages.parkingSound.enabled",
+  default: DEFAULT_PARKING_SETTINGS.soundEnabled,
+  subpage: "parking-sound",
+};
+
+const parkingSoundType: FieldDef = {
+  id: "parkingSoundType",
+  kind: "select",
+  labelKey: "settings.subpages.parkingSound.soundType",
+  default: DEFAULT_PARKING_SETTINGS.soundType,
+  options: PARKING_SOUND_IDS.map((id) => ({
+    value: id,
+    labelKey: `settings.subpages.parkingSound.pack.${id}`,
+  })),
+  subpage: "parking-sound",
+};
+
+const parkingSoundPitch: FieldDef = {
+  id: "parkingSoundPitch",
+  kind: "slider",
+  labelKey: "settings.subpages.parkingSound.pitch",
+  default: DEFAULT_PARKING_SETTINGS.soundPitchSemitones,
+  min: PARKING_PITCH_MIN,
+  max: PARKING_PITCH_MAX,
+  step: 1,
+  unitKey: "st",
+  subpage: "parking-sound",
+};
+
+const parkingSoundVolume: FieldDef = {
+  id: "parkingSoundVolume",
+  kind: "slider",
+  labelKey: "settings.subpages.parkingSound.volume",
+  default: DEFAULT_PARKING_SETTINGS.soundVolumePct,
+  min: PARKING_VOLUME_MIN,
+  max: PARKING_VOLUME_MAX,
+  step: 5,
+  unitKey: "%",
+  subpage: "parking-sound",
+};
+
 export const vehicleCategory: CategoryDef = {
   id: "vehicle",
   labelKey: "settings.category.vehicle.label",
@@ -128,6 +229,18 @@ export const vehicleCategory: CategoryDef = {
       fields: [maintenanceSoonDays, maintenanceSoonKm, shiftLightRpm],
     },
     {
+      id: "parking",
+      labelKey: "settings.vehicle.group.parking",
+      artwork: "car",
+      fields: [
+        parkingAutoOpen,
+        parkingAudioDucking,
+        parkingAudioDuckingPct,
+        parkingGuidelinesDefault,
+        parkingSoundConfig,
+      ],
+    },
+    {
       id: "clusterCan",
       labelKey: "settings.vehicle.group.clusterCan",
       artwork: "screen",
@@ -145,6 +258,15 @@ export const vehicleCategory: CategoryDef = {
     maintenanceSoonDays,
     maintenanceSoonKm,
     shiftLightRpm,
+    parkingAutoOpen,
+    parkingAudioDucking,
+    parkingAudioDuckingPct,
+    parkingGuidelinesDefault,
+    parkingSoundConfig,
+    parkingSoundEnabled,
+    parkingSoundType,
+    parkingSoundPitch,
+    parkingSoundVolume,
     clusterConsumptionUnit,
     clusterLanguage,
     clusterServiceIntervalKm,

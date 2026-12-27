@@ -6,6 +6,7 @@ import type { SystemAPI } from "@/types/system-api";
 declare global {
   interface ImportMetaEnv {
     readonly VITE_CAR_QUALITY?: string;
+    readonly VITE_REAR_CAMERA_URL?: string;
   }
 
   interface DebugAPI {
@@ -59,6 +60,7 @@ declare global {
     setVolume: (volume: number) => Promise<EntertainmentVolumeState>;
     setActiveSource: (sourceId: string) => Promise<EntertainmentVolumeState>;
     setInterrupted: (active: boolean) => Promise<EntertainmentVolumeState>;
+    setDucking: (active: boolean, attenuationPct?: number) => Promise<EntertainmentVolumeState>;
     stepVolume: (delta: number) => Promise<EntertainmentVolumeState>;
     onStateChanged: (callback: (state: EntertainmentVolumeState) => void) => () => void;
   }

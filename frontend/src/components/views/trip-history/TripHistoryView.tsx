@@ -46,6 +46,7 @@ export function TripHistoryView({ onOpenComputer }: TripHistoryViewProps) {
   const reducedMotion = Boolean(useReducedMotion());
   const {
     mode,
+    serviceBaseUrl,
     isInitialLoading,
     trips,
     total,
@@ -304,6 +305,7 @@ export function TripHistoryView({ onOpenComputer }: TripHistoryViewProps) {
                   onMapModeChange={setMapMode}
                   scrubIndex={scrubIndex}
                   consumptionUnit={consumptionUnit}
+                  serviceBaseUrl={serviceBaseUrl}
                   loading={loadingDetail}
                   className="min-h-0 flex-1"
                 />

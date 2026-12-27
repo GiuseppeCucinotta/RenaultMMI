@@ -98,6 +98,8 @@ contextBridge.exposeInMainWorld("entertainmentAudio", {
     ipcRenderer.invoke("entertainment:set-source", { sourceId }) as Promise<EntertainmentVolumeState>,
   setInterrupted: (active: boolean): Promise<EntertainmentVolumeState> =>
     ipcRenderer.invoke("entertainment:set-interrupted", { active }) as Promise<EntertainmentVolumeState>,
+  setDucking: (active: boolean, attenuationPct?: number): Promise<EntertainmentVolumeState> =>
+    ipcRenderer.invoke("entertainment:set-ducking", { active, attenuationPct }) as Promise<EntertainmentVolumeState>,
   stepVolume: (delta: number): Promise<EntertainmentVolumeState> =>
     ipcRenderer.invoke("entertainment:step-volume", { delta }) as Promise<EntertainmentVolumeState>,
   onStateChanged: (callback: (state: EntertainmentVolumeState) => void): (() => void) => {

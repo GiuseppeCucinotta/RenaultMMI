@@ -108,6 +108,26 @@ test("without a playback port setInterrupted only tracks the flag", async () => 
   assert.equal(controller.isInterrupted(), false);
 });
 
+test("setDucking tracks ducked state and attenuation percentage without changing user-facing volume", async () => {
+  const { controller } = setup();
+  const initialVolume = controller.getState().volume;
+  assert.equal(controller.isDucked(), false);
+  assert.equal(controller.getDuckingAttenuationPct(), 70);
+
+  await controller.setDucking(true, 85);
+  assert.equal(controller.isDucked(), true);
+  assert.equal(controller.getDuckingAttenuationPct(), 85);
+  assert.equal(controller.getState().volume, initialVolume);
+
+  // Idempotent repeat + clamping
+  await controller.setDucking(true, 140);
+  assert.equal(controller.getDuckingAttenuationPct(), 100);
+
+  await controller.setDucking(false);
+  assert.equal(controller.isDucked(), false);
+  assert.equal(controller.getState().volume, initialVolume);
+});
+
 test("the HTTP playback port rejects a non-2xx pause, so the source is not resumed later", async () => {
   const requests: Array<{ sourceId: string; path: string; body: unknown }> = [];
   let status = 503;

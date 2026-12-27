@@ -512,6 +512,7 @@ export const en = {
       group: {
         fuel: "Fuel tank",
         maintenance: "Maintenance & engine",
+        parking: "Parking & sensors",
         clusterCan: "Instrument cluster (CAN)",
       },
       tankCapacityLiters: {
@@ -560,6 +561,26 @@ export const en = {
       clusterAutoDoorLock: {
         label: "Auto door lock while driving",
         help: "Lock doors automatically above 10 km/h (CAN transmit pending)",
+      },
+      parkingAutoOpen: {
+        label: "Auto-open in reverse",
+        help: "Switch to full-screen Park Assist automatically whenever reverse gear is engaged",
+      },
+      parkingAudioDucking: {
+        label: "Lower music while parking",
+        help: "Temporarily lower entertainment volume during parking maneuvers so alerts stay clear",
+      },
+      parkingAudioDuckingPct: {
+        label: "Music attenuation level",
+        help: "How much to reduce music volume during parking maneuvers (100% = full mute)",
+      },
+      parkingGuidelinesDefault: {
+        label: "Dynamic steering guidelines",
+        help: "Show curved trajectory lines driven by steering wheel angle on the camera and top-down view",
+      },
+      parkingSoundConfig: {
+        label: "Parking sensor sound",
+        help: "Choose sound style (OEM beep, chime, piano, guitar, arcade), pitch, volume and live preview",
       },
     },
     trip: {
@@ -808,6 +829,37 @@ export const en = {
         faderFront: "Front",
         faderRear: "Rear",
       },
+      parkingSound: {
+        enabled: "Acoustic alerts",
+        reset: "Reset",
+        soundType: "Sound signature",
+        tapToPreview: "Tap a sound to audition it",
+        pitch: "Pitch",
+        pitchLow: "Low",
+        pitchMid: "Standard",
+        pitchHigh: "High",
+        volume: "Alert volume",
+        testCadence: "Test cadence",
+        test: {
+          far: "Far",
+          mid: "Medium",
+          near: "Close",
+        },
+        pack: {
+          oem_beep: "OEM Beeper",
+          soft_chime: "Soft Chime",
+          piano: "Piano",
+          guitar: "Guitar",
+          arcade: "Arcade",
+        },
+        packDesc: {
+          oem_beep: "Classic crisp PDC tone with continuous stop alert",
+          soft_chime: "Warm harmonic bell chime",
+          piano: "Melodic keys that climb as obstacles get closer",
+          guitar: "Plucked acoustic string (Karplus-Strong synth)",
+          arcade: "Playful retro 8-bit synth pulse",
+        },
+      },
       systemInfo: {
         hardware: "Hardware",
         software: "Software",
@@ -870,6 +922,39 @@ export const en = {
       thisTrip: "This trip:",
       tapToReturn: "Tap anywhere to return",
       liters: "liters",
+    },
+  },
+  parking: {
+    title: "Park Assist",
+    disclaimer: "Check surroundings for safety",
+    rail: {
+      close: "Exit Park Assist",
+      mute: "Mute parking alerts",
+      unmute: "Unmute parking alerts",
+      guidelines: "Toggle dynamic trajectory guidelines",
+      zones: "Toggle obstacle sensor zones",
+      cameraTuning: "Camera brightness & contrast",
+      viewSensors: "Expand sensors view",
+      viewSplit: "Split camera & sensors view",
+    },
+    tuning: {
+      brightness: "Brightness",
+      contrast: "Contrast",
+      reset: "Reset",
+    },
+    topDown: {
+      label: "Top-down vehicle and parking sensors view",
+      title: "Park Distance",
+    },
+    distance: {
+      closest: "Closest obstacle",
+      clear: "Path clear",
+    },
+    camera: {
+      label: "Rear-view parking camera",
+      rearBadge: "Rear",
+      connecting: "Connecting rear camera…",
+      offline: "Rear camera not connected",
     },
   },
 } as const;

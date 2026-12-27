@@ -103,6 +103,7 @@ export interface TripEngineOptions {
 
 export interface IngestStatus {
   lastSampleAt: number | null;
+  lastLocationAt: number | null;
   vehicleSamples: number;
   locationSamples: number;
   activeTripId: number | null;
@@ -622,6 +623,7 @@ export class TripEngine {
   status(): IngestStatus {
     return {
       lastSampleAt: this.lastSample?.timestamp ?? null,
+      lastLocationAt: this.lastLocation?.timestamp ?? null,
       vehicleSamples: this.counters.vehicle,
       locationSamples: this.counters.location,
       activeTripId: this.stage?.tripId ?? this.writer.getOpenTrip()?.id ?? null,

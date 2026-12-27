@@ -1,6 +1,7 @@
 import { createLogger } from "../shared/logger.js";
 import { resolveConfig } from "./config.js";
 import { TripService } from "./service.js";
+import { GpsdLocationSource } from "./telemetry/gpsd-client.js";
 import { VehicleServiceTelemetrySource } from "./telemetry/vehicle-client.js";
 
 const logger = createLogger("trip");
@@ -12,8 +13,9 @@ const logger = createLogger("trip");
  * absent the engine runs on defaults plus its own cached snapshot, so the trip
  * service is useful on its own.
  *
- * Live vehicle telemetry is discovered through `VEHICLE_BASE_URL` unless the
- * development simulator (`TRIP_DEV_SIMULATE=1`) is explicitly enabled.
+ * Live vehicle telemetry is discovered through `VEHICLE_BASE_URL` and live GPS
+ * fixes through `TRIP_GPSD_HOST` / `TRIP_GPSD_PORT` unless the development
+ * simulator (`TRIP_DEV_SIMULATE=1`) is explicitly enabled.
  */
 async function main(): Promise<void> {
   const config = resolveConfig();
@@ -25,17 +27,30 @@ async function main(): Promise<void> {
           logger,
         })
       : undefined;
+  const location =
+    config.gpsdHost && !config.simulate
+      ? new GpsdLocationSource({
+          host: config.gpsdHost,
+          port: config.gpsdPort,
+          sampleIntervalMs: config.gpsdSampleIntervalMs,
+          logger,
+        })
+      : undefined;
 
   const service = new TripService(config, {
     logger,
     ...(settingsBaseUrl ? { settingsBaseUrl } : {}),
     ...(telemetry ? { telemetry } : {}),
+    ...(location ? { location } : {}),
   });
 
   await service.start();
   logger.log(`listening on http://127.0.0.1:${service.port}`);
   if (telemetry && config.vehicleBaseUrl) {
     logger.log(`vehicle telemetry attached: ${config.vehicleBaseUrl}`);
+  }
+  if (location && config.gpsdHost) {
+    logger.log(`gpsd location attached: ${config.gpsdHost}:${config.gpsdPort ?? 2947}`);
   }
   if (config.devMode) logger.log("dev endpoints enabled: POST /api/dev/simulation");
 }
