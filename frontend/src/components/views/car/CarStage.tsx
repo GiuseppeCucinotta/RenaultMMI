@@ -3,7 +3,14 @@ import { useReducedMotion } from "framer-motion";
 
 import { partTones, toneChanges, type StageTarget } from "@/lib/car/sections";
 import type { VehicleScene } from "@/lib/car/vehicle";
-import { LIGHT_IDS, OPENING_IDS, type PartId } from "@/lib/wireframe/manifest";
+import {
+  LIGHT_IDS,
+  OPENING_IDS,
+  SENSOR_IDS,
+  type PartId,
+  type SensorBand,
+  type SensorId,
+} from "@/lib/wireframe/manifest";
 import { stageSupersample } from "@/lib/wireframe/props";
 import { resolveCarQuality, type QualityTier } from "@/lib/wireframe/quality";
 import type { Tone } from "@/lib/wireframe/state";
@@ -29,6 +36,8 @@ export interface CarStageProps {
   quality?: QualityTier;
   /** Amber wireframe or shaded solid silver bodywork. */
   renderStyle?: RenderStyle;
+  /** Optional parking sensor bands (`sensor_rear_1..4`) to light on the 3D model. */
+  sensors?: Partial<Record<SensorId, SensorBand | null>>;
   /** Pause the render loop while the stage is hidden. */
   paused?: boolean;
   className?: string;
@@ -53,6 +62,7 @@ export function CarStage({
   fallback = null,
   quality = DEFAULT_CAR_QUALITY,
   renderStyle = "wireframe",
+  sensors,
   paused = false,
   className,
 }: CarStageProps) {
@@ -142,6 +152,14 @@ export function CarStage({
     for (const id of LIGHT_IDS) car.setLight(id, scene.lights[id]);
     car.setSteer(scene.steerRadians);
   }, [ready, scene]);
+
+  useEffect(() => {
+    const car = carRef.current;
+    if (!ready || !car) return;
+    for (const id of SENSOR_IDS) {
+      car.setSensorBand(id, sensors?.[id] ?? null);
+    }
+  }, [ready, sensors]);
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!turnable || (event.pointerType === "mouse" && event.button !== 0)) return;

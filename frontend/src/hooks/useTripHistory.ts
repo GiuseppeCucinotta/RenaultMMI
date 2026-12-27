@@ -31,6 +31,8 @@ import type {
 export interface UseTripHistoryResult {
   mode: TripMode;
   isService: boolean;
+  /** Resolved `trip-service` base URL when in `service` mode, or `null` in mock/loading mode. */
+  serviceBaseUrl: string | null;
   isInitialLoading: boolean;
   trips: TripListItem[];
   total: number;
@@ -315,6 +317,7 @@ export function useTripHistory(): UseTripHistoryResult {
     () => ({
       mode,
       isService: mode === "service",
+      serviceBaseUrl: mode === "service" ? baseUrl : null,
       isInitialLoading,
       trips,
       total,
@@ -341,6 +344,7 @@ export function useTripHistory(): UseTripHistoryResult {
     }),
     [
       mode,
+      baseUrl,
       isInitialLoading,
       trips,
       total,

@@ -35,7 +35,37 @@ export interface TripConfig {
   flushIntervalMs: number;
   /** Optional base URL of `vehicle-service` (`VEHICLE_BASE_URL`) for live CAN telemetry. */
   vehicleBaseUrl?: string;
+  /** Optional `gpsd` host (`TRIP_GPSD_HOST`) for live GNSS fixes. */
+  gpsdHost?: string;
+  /** `gpsd` TCP port (`TRIP_GPSD_PORT`, default 2947). */
+  gpsdPort?: number;
+  /** Minimum ms between accepted `gpsd` fixes (`TRIP_GPSD_SAMPLE_INTERVAL_MS`, default 500). */
+  gpsdSampleIntervalMs?: number;
+  /** Directory for persistent OSM map tile cache (`TRIP_TILE_CACHE_DIR`). */
+  tileCacheDir?: string;
+  /**
+   * Upstream XYZ tile URL template (`TRIP_MAP_TILE_URL`).
+   * `null` disables upstream fetches (strictly local cache only).
+   */
+  tileUpstreamUrl?: string | null;
+  /** Maximum tile cache size in bytes (`TRIP_TILE_CACHE_MAX_MB`, default 512 MB). */
+  tileCacheMaxBytes?: number;
+  /** Tile freshness TTL in ms (`TRIP_TILE_CACHE_TTL_DAYS`, default 90 days; stale tiles still serve offline). */
+  tileCacheTtlMs?: number;
+  /** Enable background tile prefetching when online (`TRIP_TILE_PREFETCH`). */
+  tilePrefetchEnabled?: boolean;
+  /** Interval between background prefetch sweeps (`TRIP_TILE_PREFETCH_INTERVAL_MS`, default 15 min). */
+  tilePrefetchIntervalMs?: number;
+  /** Radius in km around Home Geofence to pre-warm at zoom 10–14 (`TRIP_TILE_PREFETCH_HOME_RADIUS_KM`, default 15). */
+  tilePrefetchHomeRadiusKm?: number;
 }
+
+export const DEFAULT_TILE_UPSTREAM_URL =
+  "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+export const DEFAULT_TILE_CACHE_MAX_MB = 512;
+export const DEFAULT_TILE_CACHE_TTL_DAYS = 90;
+export const DEFAULT_TILE_PREFETCH_INTERVAL_MS = 15 * 60_000;
+export const DEFAULT_TILE_PREFETCH_HOME_RADIUS_KM = 10;
 
 function positiveNumber(raw: string | undefined, fallback: number): number {
   const parsed = Number(raw);
@@ -53,9 +83,33 @@ function defaultDatabasePath(): string {
   return path.join(os.homedir(), ".config", "renault-mmi", "trips.db");
 }
 
+function defaultTileCacheDir(): string {
+  return path.join(os.homedir(), ".config", "renault-mmi", "tile-cache");
+}
+
 export function resolveConfig(env: NodeJS.ProcessEnv = process.env): TripConfig {
   const simulate = env.TRIP_DEV_SIMULATE === "1";
   const vehicleBaseUrl = env.VEHICLE_BASE_URL?.trim() || undefined;
+  const gpsdHost = env.TRIP_GPSD_HOST?.trim() || undefined;
+  const gpsdPort = positiveNumber(env.TRIP_GPSD_PORT, 2947);
+  const gpsdSampleIntervalMs = optionalNumber(env.TRIP_GPSD_SAMPLE_INTERVAL_MS) ?? 500;
+
+  const rawTileUrl = env.TRIP_MAP_TILE_URL;
+  const tileUpstreamUrl =
+    rawTileUrl === undefined
+      ? DEFAULT_TILE_UPSTREAM_URL
+      : rawTileUrl.trim().length > 0
+        ? rawTileUrl.trim()
+        : null;
+
+  const tileCacheMaxMb = positiveNumber(env.TRIP_TILE_CACHE_MAX_MB, DEFAULT_TILE_CACHE_MAX_MB);
+  const tileCacheTtlDays = positiveNumber(env.TRIP_TILE_CACHE_TTL_DAYS, DEFAULT_TILE_CACHE_TTL_DAYS);
+  const rawPrefetch = env.TRIP_TILE_PREFETCH;
+  const tilePrefetchEnabled =
+    rawPrefetch === undefined
+      ? tileUpstreamUrl !== null
+      : rawPrefetch !== "0" && rawPrefetch !== "false";
+
   return {
     port: Number(env.TRIP_PORT ?? 4500),
     dbPath: env.TRIP_DB_PATH?.trim() || defaultDatabasePath(),
@@ -71,5 +125,19 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): TripConfig 
     refuelDeltaLiters: positiveNumber(env.TRIP_REFUEL_DELTA_L, 2),
     flushIntervalMs: positiveNumber(env.TRIP_FLUSH_INTERVAL_MS, 1000),
     ...(vehicleBaseUrl ? { vehicleBaseUrl } : {}),
+    ...(gpsdHost ? { gpsdHost } : {}),
+    gpsdPort,
+    gpsdSampleIntervalMs,
+    tileCacheDir: env.TRIP_TILE_CACHE_DIR?.trim() || defaultTileCacheDir(),
+    tileUpstreamUrl,
+    tileCacheMaxBytes: Math.round(tileCacheMaxMb * 1024 * 1024),
+    tileCacheTtlMs: Math.round(tileCacheTtlDays * 86_400_000),
+    tilePrefetchEnabled,
+    tilePrefetchIntervalMs: positiveNumber(
+      env.TRIP_TILE_PREFETCH_INTERVAL_MS,
+      DEFAULT_TILE_PREFETCH_INTERVAL_MS,
+    ),
+    tilePrefetchHomeRadiusKm:
+      optionalNumber(env.TRIP_TILE_PREFETCH_HOME_RADIUS_KM) ?? DEFAULT_TILE_PREFETCH_HOME_RADIUS_KM,
   };
 }

@@ -514,6 +514,7 @@ export const it: Messages = {
       group: {
         fuel: "Serbatoio",
         maintenance: "Manutenzione e motore",
+        parking: "Parcheggio e sensori",
         clusterCan: "Quadro strumenti (CAN)",
       },
       tankCapacityLiters: {
@@ -562,6 +563,26 @@ export const it: Messages = {
       clusterAutoDoorLock: {
         label: "Chiusura automatica porte",
         help: "Blocca automaticamente le portiere sopra i 10 km/h (trasmissione CAN in arrivo)",
+      },
+      parkingAutoOpen: {
+        label: "Apertura automatica in retromarcia",
+        help: "Apre automaticamente Park Assist a tutto schermo quando inserisci la retromarcia",
+      },
+      parkingAudioDucking: {
+        label: "Attenua musica in manovra",
+        help: "Abbassa temporaneamente il volume della musica durante il parcheggio per sentire meglio i sensori",
+      },
+      parkingAudioDuckingPct: {
+        label: "Intensità attenuazione musica",
+        help: "Di quanto ridurre il volume della musica in manovra (100% = silenzia del tutto)",
+      },
+      parkingGuidelinesDefault: {
+        label: "Linee traiettoria dinamiche",
+        help: "Mostra le curve di direzione legate all'angolo del volante sulla retrocamera e sulla vista dall'alto",
+      },
+      parkingSoundConfig: {
+        label: "Suono sensori di parcheggio",
+        help: "Personalizza sonorità (cicalino, chime, pianoforte, chitarra, arcade), tonalità e volume con anteprima",
       },
     },
     trip: {
@@ -810,6 +831,37 @@ export const it: Messages = {
         faderFront: "Ant",
         faderRear: "Post",
       },
+      parkingSound: {
+        enabled: "Avvisi acustici",
+        reset: "Ripristina",
+        soundType: "Sonorità",
+        tapToPreview: "Tocca un suono per provarlo",
+        pitch: "Tonalità",
+        pitchLow: "Bassa",
+        pitchMid: "Standard",
+        pitchHigh: "Alta",
+        volume: "Volume avvisi",
+        testCadence: "Prova cadenza",
+        test: {
+          far: "Lontano",
+          mid: "Medio",
+          near: "Critico",
+        },
+        pack: {
+          oem_beep: "Cicalino OEM",
+          soft_chime: "Chime morbido",
+          piano: "Pianoforte",
+          guitar: "Chitarra",
+          arcade: "Arcade",
+        },
+        packDesc: {
+          oem_beep: "Tono PDC classico con avviso continuo sotto i 35 cm",
+          soft_chime: "Campanello armonico caldo e discreto",
+          piano: "Note melodiche che salgono avvicinandosi all'ostacolo",
+          guitar: "Corda pizzicata (sintesi fisica Karplus-Strong)",
+          arcade: "Impulso synth retro 8-bit",
+        },
+      },
       systemInfo: {
         hardware: "Hardware",
         software: "Software",
@@ -872,6 +924,39 @@ export const it: Messages = {
       thisTrip: "Questo viaggio:",
       tapToReturn: "Tocca per tornare alla schermata",
       liters: "litri",
+    },
+  },
+  parking: {
+    title: "Park Assist",
+    disclaimer: "Controllare area di manovra",
+    rail: {
+      close: "Chiudi Park Assist",
+      mute: "Silenzia avvisi parcheggio",
+      unmute: "Riattiva avvisi parcheggio",
+      guidelines: "Mostra/nascondi linee traiettoria",
+      zones: "Mostra/nascondi zone sensori",
+      cameraTuning: "Luminosità e contrasto camera",
+      viewSensors: "Espandi vista sensori",
+      viewSplit: "Vista divisa camera e sensori",
+    },
+    tuning: {
+      brightness: "Luminosità",
+      contrast: "Contrasto",
+      reset: "Ripristina",
+    },
+    topDown: {
+      label: "Vista dall'alto dell'auto e dei sensori di parcheggio",
+      title: "Sensori PDC",
+    },
+    distance: {
+      closest: "Ostacolo più vicino",
+      clear: "Percorso libero",
+    },
+    camera: {
+      label: "Retrocamera di parcheggio",
+      rearBadge: "Retro",
+      connecting: "Connessione retrocamera…",
+      offline: "Retrocamera non collegata",
     },
   },
 };

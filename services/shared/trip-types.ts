@@ -268,10 +268,14 @@ export interface FuelPriceRecord {
 export interface TripIngestStatus {
   /** Epoch ms of the most recent accepted sample, or null before the first. */
   lastSampleAt: number | null;
+  /** Epoch ms of the most recent accepted GPS fix, or null before the first. */
+  lastLocationAt?: number | null;
   /** True when a development simulator is driving the engine. */
   simulation: boolean;
   /** False when no location source is attached. */
   locationAttached: boolean;
+  /** True when the live GPS adapter (`gpsd`) is currently connected, or when simulating. */
+  gpsConnected?: boolean;
   vehicleSamples: number;
   locationSamples: number;
   /** Trip/stage currently open, if the vehicle is in one. */

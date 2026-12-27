@@ -48,6 +48,23 @@ export interface WheelSpeeds {
   rr: number;
 }
 
+export type ParkingSensorTuple = readonly [
+  number | null,
+  number | null,
+  number | null,
+  number | null,
+];
+
+/**
+ * Ultrasonic parking-distance readings in centimetres (left-outer → right-outer).
+ * `null` for a channel means clear / out of range.
+ */
+export interface ParkingSensorsState {
+  rear: ParkingSensorTuple;
+  /** Ready for future front parking sensors. */
+  front?: ParkingSensorTuple;
+}
+
 export interface VehicleState {
   /** The bonnet, the four doors and the tailgate: true = open. */
   open: Record<VehicleOpeningId, boolean>;
@@ -84,6 +101,8 @@ export interface VehicleState {
   intakeTempC: number | null;
   /** Battery/alternator voltage in V (`0x625` `BATTERY_VOLTAGE_RAW` / OBD). */
   batteryVolts: number | null;
+  /** Optional ultrasonic PDC distances in cm (`null` when no PDC hardware/sim is active). */
+  parkingSensors?: ParkingSensorsState | null;
 }
 
 /**

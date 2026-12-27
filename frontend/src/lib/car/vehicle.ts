@@ -13,6 +13,8 @@ import {
   VEHICLE_CLIMATE_IDS,
   VEHICLE_LIGHT_IDS as SHARED_VEHICLE_LIGHT_IDS,
   VEHICLE_OPENING_IDS as SHARED_VEHICLE_OPENING_IDS,
+  type ParkingSensorsState,
+  type ParkingSensorTuple,
   type VehicleClimateId,
   type VehicleLightId,
   type VehicleOpeningId,
@@ -32,6 +34,8 @@ export {
   FUEL_LEVEL_RAW_FULL,
   NO_READING,
   VEHICLE_CLIMATE_IDS,
+  type ParkingSensorsState,
+  type ParkingSensorTuple,
   type VehicleClimateId,
   type VehicleLightId,
   type VehiclePedals,
@@ -64,6 +68,7 @@ export const PARKED_VEHICLE: VehicleState = {
   coolantTempC: null,
   intakeTempC: null,
   batteryVolts: null,
+  parkingSensors: null,
 };
 
 /** Approximate Grand Modus steering rack ratio (steering wheel degrees per road-wheel degree). */
@@ -88,6 +93,24 @@ const flag = (value: unknown, fallback: boolean) => (typeof value === "boolean" 
 const amount = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
 const reading = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === "object" ? (value as Record<string, unknown>) : {});
+
+function normalizeSensorTuple(input: unknown): ParkingSensorTuple | null {
+  if (!Array.isArray(input) || input.length !== 4) return null;
+  const values = input.map((entry) => {
+    const num = reading(entry);
+    return num === null ? null : Math.round(clamp(num, 0, 500));
+  });
+  return [values[0], values[1], values[2], values[3]];
+}
+
+function normalizeParkingSensors(input: unknown): ParkingSensorsState | null {
+  if (!input || typeof input !== "object") return null;
+  const raw = input as Record<string, unknown>;
+  const rear = normalizeSensorTuple(raw.rear);
+  if (!rear) return null;
+  const front = normalizeSensorTuple(raw.front);
+  return front ? { rear, front } : { rear };
+}
 
 function normalizeWheelSpeeds(input: unknown): WheelSpeeds | null {
   if (!input || typeof input !== "object") return null;
@@ -144,6 +167,7 @@ export function normalizeVehicle(input: unknown): VehicleState {
     coolantTempC: reading(raw.coolantTempC),
     intakeTempC: reading(raw.intakeTempC),
     batteryVolts: reading(raw.batteryVolts),
+    parkingSensors: normalizeParkingSensors(raw.parkingSensors),
   };
 }
 
