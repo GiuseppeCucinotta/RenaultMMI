@@ -1,8 +1,10 @@
 import { motion } from "framer-motion";
-import { Fuel, Gauge, MapPin } from "lucide-react";
+import { Fuel, Gauge, Leaf, MapPin } from "lucide-react";
 
 import { useI18n } from "@/i18n";
+import { ecoToneForGrade } from "@/lib/eco-view";
 import { formatGoodbyeMetrics, type GoodbyeTripInput } from "@/lib/power/timeline";
+import { cn } from "@/lib/utils";
 import type { ConsumptionUnit } from "@/types/trip";
 
 interface GoodbyeScreenProps {
@@ -51,12 +53,28 @@ export function GoodbyeScreen({
     t("power.goodbye.liters"),
   );
 
-  const rows = [
+  const ecoTone = ecoToneForGrade(metrics.ecoGrade);
+  const rows: {
+    id: string;
+    icon: typeof MapPin | typeof AverageSymbolIcon;
+    value: string;
+    accentClass?: string;
+  }[] = [
     { id: "distance", icon: MapPin, value: metrics.distance },
     { id: "consumption", icon: AverageSymbolIcon, value: metrics.avgConsumption },
     { id: "speed", icon: Gauge, value: metrics.avgSpeed },
     { id: "fuel", icon: Fuel, value: metrics.fuelLiters },
-  ] as const;
+    ...(metrics.ecoScore !== null
+      ? [
+          {
+            id: "eco",
+            icon: Leaf,
+            value: `${t("power.goodbye.ecoScore")} ${metrics.ecoScore}`,
+            accentClass: ecoTone.text,
+          },
+        ]
+      : []),
+  ];
 
   return (
     <motion.div
@@ -77,53 +95,60 @@ export function GoodbyeScreen({
           duration: reducedMotion ? 0.2 : 0.75,
           ease: EASE_OUT,
         }}
-        className="text-[32px] font-normal italic tracking-wide text-white/95"
+        className={cn(
+          "text-[32px] font-normal italic tracking-wide text-white/95",
+          !metrics.hasAnyMetric && "my-auto",
+        )}
       >
         {t("power.goodbye.title")}
       </motion.h1>
 
-      <div className="flex flex-col items-center">
-        <motion.p
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{
-            delay: reducedMotion ? 0 : 0.6,
-            duration: reducedMotion ? 0.2 : 0.6,
-            ease: EASE_OUT,
-          }}
-          className="mb-4 text-sm italic tracking-wider text-white/65"
-        >
-          {t("power.goodbye.thisTrip")}
-        </motion.p>
+      {metrics.hasAnyMetric ? (
+        <div className="flex flex-col items-center">
+          <motion.p
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{
+              delay: reducedMotion ? 0 : 0.6,
+              duration: reducedMotion ? 0.2 : 0.6,
+              ease: EASE_OUT,
+            }}
+            className="mb-4 text-sm italic tracking-wider text-white/65"
+          >
+            {t("power.goodbye.thisTrip")}
+          </motion.p>
 
-        <div className="grid grid-cols-[28px_auto] items-center gap-x-4 gap-y-3 text-2xl italic tracking-wide text-white/95 [font-variant-numeric:tabular-nums]">
-          {rows.map((row, index) => {
-            const Icon = row.icon;
-            return (
-              <motion.div
-                key={row.id}
-                initial={{ opacity: 0, y: reducedMotion ? 0 : 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{
-                  delay: reducedMotion ? 0 : 0.8 + index * 0.14,
-                  duration: reducedMotion ? 0.2 : 0.6,
-                  ease: EASE_OUT,
-                }}
-                className="contents"
-              >
-                <Icon className="size-6 justify-self-center text-white/90" />
-                <span>{row.value}</span>
-              </motion.div>
-            );
-          })}
+          <div className="flex flex-col gap-3 text-2xl italic tracking-wide text-white/95 [font-variant-numeric:tabular-nums]">
+            {rows.map((row, index) => {
+              const Icon = row.icon;
+              return (
+                <motion.div
+                  key={row.id}
+                  initial={{ opacity: 0, y: reducedMotion ? 0 : 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{
+                    delay: reducedMotion ? 0 : 0.8 + index * 0.14,
+                    duration: reducedMotion ? 0.2 : 0.6,
+                    ease: EASE_OUT,
+                  }}
+                  className="flex items-center gap-4"
+                >
+                  <span className="flex w-7 shrink-0 items-center justify-center">
+                    <Icon className={cn("size-6", row.accentClass ?? "text-white/90")} />
+                  </span>
+                  <span className={row.accentClass}>{row.value}</span>
+                </motion.div>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       <motion.p
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{
-          delay: reducedMotion ? 0 : 1.65,
+          delay: reducedMotion ? 0 : metrics.hasAnyMetric ? 1.65 : 0.85,
           duration: reducedMotion ? 0.2 : 0.65,
           ease: "easeOut",
         }}

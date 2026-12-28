@@ -21,6 +21,10 @@ const PILL_ERROR_MS = 5000;
 
 interface CallPillProps {
   view: NavId;
+  /** True when a full-screen overlay (e.g. Park Assist) covers the active view. */
+  overlayActive?: boolean;
+  /** True during Standby/Welcome/Goodbye when the HUD should stay hidden. */
+  suppressed?: boolean;
   /** Tap on the pill body: open the phone app (which hides the pill). */
   onOpen: () => void;
 }
@@ -30,12 +34,15 @@ interface CallPillProps {
  * same surface and spring, and takes its place while a call is up. Buttons come
  * strictly from each call's `actions`; the pill never works out call rules.
  */
-export function CallPill({ view, onOpen }: CallPillProps) {
+export function CallPill({ view, overlayActive = false, suppressed = false, onOpen }: CallPillProps) {
   const { state, callAction, actionError, clearActionError } = useBluetoothContext();
   const { t } = useI18n();
   const calls = state.calls;
   const { primary, waiting } = pillCalls(calls);
-  const visible = shouldShowCallPill(view, calls) && (primary !== null || waiting !== null);
+  const visible =
+    !suppressed &&
+    shouldShowCallPill(view, calls, overlayActive) &&
+    (primary !== null || waiting !== null);
 
   const [keypadFor, setKeypadFor] = useState<string | null>(null);
   const keypadOpen =

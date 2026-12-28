@@ -26,6 +26,8 @@ import type {
   TripStage,
 } from "@/types/trip";
 
+export type RouteMapTileStyle = "osm-light" | "dark" | "raw";
+
 export interface RouteMapProps {
   coordinates: TripCoordinates | null;
   stages?: readonly TripStage[];
@@ -36,13 +38,26 @@ export interface RouteMapProps {
   consumptionUnit: ConsumptionUnit;
   /** `trip-service` base URL when live; uses local disk-cached `/api/map/tiles/:z/:x/:y`. */
   serviceBaseUrl?: string | null;
+  /** Controls whether the warm dark invert filter is applied to tiles (default `"osm-light"`). */
+  tileStyle?: RouteMapTileStyle;
+  /** Cache-busting version/namespace token for tile URLs (defaults to `tileStyle`). */
+  tileNamespace?: string;
+  /** Incrementing key that clears failed tile states so offline tiles retry cleanly. */
+  tileRetryKey?: number;
   loading?: boolean;
   className?: string;
 }
 
-const MAP_PADDING = 24;
+const MAP_PADDING = TRIP_MAP_VIEWPORT.padding;
 /** Direct OpenStreetMap fallback used only in browser-only mock mode (no `trip-service`). */
 const MOCK_TILE_URL_TEMPLATE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+
+const TILE_STYLE_FILTERS: Record<RouteMapTileStyle, string | undefined> = {
+  "osm-light":
+    "grayscale(1) invert(1) sepia(0.32) hue-rotate(-12deg) brightness(0.76) contrast(1.18)",
+  dark: undefined,
+  raw: undefined,
+};
 
 const MAP_MODES: readonly { id: RouteMapMode; labelKey: TranslationKey }[] = [
   { id: "route", labelKey: "trip.history.mapMode.route" },
@@ -56,22 +71,41 @@ interface RouteMapTilesProps {
   viewport: MapViewportBox;
   tiles: readonly MapTilePlacement[];
   tileUrlTemplate: string;
+  tileStyle: RouteMapTileStyle;
+  retryToken: string;
   onLoadedChange: (hasLoaded: boolean) => void;
 }
 
+function clearErroredTiles(prev: Record<string, TileLoadState>): Record<string, TileLoadState> {
+  let changed = false;
+  const next: Record<string, TileLoadState> = {};
+  for (const [url, state] of Object.entries(prev)) {
+    if (state === "error") {
+      changed = true;
+    } else {
+      next[url] = state;
+    }
+  }
+  return changed ? next : prev;
+}
+
 /**
- * Memoized dark OpenStreetMap tile layer aligned 1:1 with the route SVG via
- * shared Web Mercator coordinates.
+ * Memoized map tile layer aligned 1:1 with the route SVG via shared Web
+ * Mercator coordinates.
  *
  * Strictly decoupled from `mapMode` and `scrubIndex` so switching heatmaps or
  * dragging along `TripProfileStrip` never re-renders or re-requests map tiles
  * on Raspberry Pi 5. Failed/offline tiles stay transparent, revealing the dark
- * radar coordinate grid underneath as a clean automatic fallback.
+ * radar coordinate grid underneath, and automatically retry when the browser
+ * regains connectivity (`online` event) or when selection / `tileRetryKey`
+ * changes.
  */
 const RouteMapTiles = memo(function RouteMapTiles({
   viewport,
   tiles,
   tileUrlTemplate,
+  tileStyle,
+  retryToken,
   onLoadedChange,
 }: RouteMapTilesProps) {
   const [tileStates, setTileStates] = useState<Record<string, TileLoadState>>({});
@@ -79,6 +113,19 @@ const RouteMapTiles = memo(function RouteMapTiles({
   useEffect(() => {
     setTileStates({});
   }, [tileUrlTemplate]);
+
+  useEffect(() => {
+    setTileStates(clearErroredTiles);
+  }, [retryToken]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleOnline = () => {
+      setTileStates(clearErroredTiles);
+    };
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, []);
 
   const markTile = useCallback((url: string, state: TileLoadState) => {
     setTileStates((prev) => (prev[url] === state ? prev : { ...prev, [url]: state }));
@@ -94,6 +141,8 @@ const RouteMapTiles = memo(function RouteMapTiles({
     onLoadedChange(hasLoaded);
   }, [hasLoaded, onLoadedChange]);
 
+  const filter = TILE_STYLE_FILTERS[tileStyle];
+
   return (
     <svg
       viewBox={`0 0 ${viewport.width} ${viewport.height}`}
@@ -101,9 +150,7 @@ const RouteMapTiles = memo(function RouteMapTiles({
       aria-hidden="true"
       data-testid="trip-map-tiles"
       className="pointer-events-none absolute inset-0 h-full w-full"
-      style={{
-        filter: "grayscale(1) invert(1) sepia(0.32) hue-rotate(-12deg) brightness(0.76) contrast(1.18)",
-      }}
+      style={filter ? { filter } : undefined}
     >
       {tiles.map((tile) => {
         const href = buildTileUrl(tileUrlTemplate, tile);
@@ -324,8 +371,8 @@ const RouteMapSvg = memo(function RouteMapSvg({
 });
 
 /**
- * Interactive trajectory map with dark OpenStreetMap background tiles (cached
- * locally by `trip-service`, automatic fallback to the offline radar grid),
+ * Interactive trajectory map with offline-first background tiles (cached in
+ * SQLite by `trip-service`, automatic fallback to the dark radar grid),
  * Route / Speed / Consumption heatmap overlays, stage auto-fit, and a decoupled
  * compositor-driven scrub beacon.
  */
@@ -338,6 +385,9 @@ export function RouteMap({
   scrubIndex = null,
   consumptionUnit,
   serviceBaseUrl = null,
+  tileStyle = "osm-light",
+  tileNamespace,
+  tileRetryKey = 0,
   loading = false,
   className,
 }: RouteMapProps) {
@@ -349,18 +399,26 @@ export function RouteMap({
   });
   const [hasMapTiles, setHasMapTiles] = useState(false);
 
-  // Measure the actual map box so tiles fill 100% edge-to-edge without letterboxing
-  // while keeping exact 1:1 coordinate lock between tiles, SVG route, and scrub beacon.
+  // Measure ONE persistent outer box across loading / empty / active states so
+  // ResizeObserver never detaches and tiles stay edge-to-edge without letterboxing.
   useEffect(() => {
     const node = containerRef.current;
-    if (!node || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect;
-      if (!rect) return;
-      const w = Math.round(rect.width);
-      const h = Math.round(rect.height);
+    if (!node) return;
+
+    const applySize = (width: number, height: number) => {
+      const w = Math.round(width);
+      const h = Math.round(height);
       if (w < 64 || h < 64) return;
       setBoxSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+
+    const initial = node.getBoundingClientRect();
+    applySize(initial.width, initial.height);
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect) applySize(rect.width, rect.height);
     });
     observer.observe(node);
     return () => observer.disconnect();
@@ -371,242 +429,254 @@ export function RouteMap({
     [boxSize],
   );
 
+  const validPoints = useMemo(
+    () =>
+      (coordinates?.points ?? []).filter(
+        (pt) => Number.isFinite(pt.lat) && Number.isFinite(pt.lon),
+      ),
+    [coordinates],
+  );
+
   // Auto-fit to the active stage's points when a leg is selected on a multi-stage trip.
   const fitPoints = useMemo(() => {
-    if (activeStageId === null || !coordinates || coordinates.points.length === 0) return undefined;
+    if (activeStageId === null || validPoints.length === 0) return undefined;
     const stage = stages.find((entry) => entry.id === activeStageId);
     if (!stage) return undefined;
     const end = stage.endTime ?? Number.POSITIVE_INFINITY;
-    const subset = coordinates.points.filter(
+    const subset = validPoints.filter(
       (pt) => pt.timestamp >= stage.startTime && pt.timestamp <= end,
     );
     return subset.length > 0 ? subset : undefined;
-  }, [activeStageId, coordinates, stages]);
+  }, [activeStageId, validPoints, stages]);
 
   const plan = useMemo(
-    () => planWebMercatorRoute(coordinates?.points ?? [], viewport, { fitPoints }),
-    [coordinates, viewport, fitPoints],
+    () => planWebMercatorRoute(validPoints, viewport, { fitPoints }),
+    [validPoints, viewport, fitPoints],
   );
 
   const projected = plan?.projected ?? null;
 
   const heatmap = useMemo(
     () =>
-      projected && coordinates
-        ? buildRouteHeatmap(projected, coordinates.points, mapMode, stages, activeStageId)
+      projected && validPoints.length > 0
+        ? buildRouteHeatmap(projected, validPoints, mapMode, stages, activeStageId)
         : null,
-    [projected, coordinates, mapMode, stages, activeStageId],
+    [projected, validPoints, mapMode, stages, activeStageId],
   );
 
+  const cacheVersion = encodeURIComponent(tileNamespace ?? tileStyle);
   const tileUrlTemplate = useMemo(
     () =>
       serviceBaseUrl
-        ? `${serviceBaseUrl.replace(/\/+$/, "")}/api/map/tiles/{z}/{x}/{y}?v=osm`
+        ? `${serviceBaseUrl.replace(/\/+$/, "")}/api/map/tiles/{z}/{x}/{y}?v=${cacheVersion}`
         : MOCK_TILE_URL_TEMPLATE,
-    [serviceBaseUrl],
+    [serviceBaseUrl, cacheVersion],
   );
 
-  if (loading) {
-    return (
-      <div
-        ref={containerRef}
-        className={cn(
-          "flex items-center justify-center gap-3 rounded-xl border border-warm-200/10 bg-warm-100/[0.02] text-sm text-warm-100/45",
-          className,
-        )}
-      >
-        <span className="h-2 w-2 rounded-full bg-warm-500 animate-pulse" />
-        <span>{t("trip.history.loading")}</span>
-      </div>
-    );
-  }
+  // Reset loaded state whenever loading begins or the route / tile source changes
+  // so stale vignettes or attributions never flash over the offline radar grid.
+  useEffect(() => {
+    setHasMapTiles(false);
+  }, [loading, coordinates, tileUrlTemplate]);
 
-  if (!plan || !projected || !heatmap || !coordinates) {
-    return (
-      <div
-        ref={containerRef}
-        data-testid="trip-map-empty"
-        className={cn(
-          "flex flex-col items-center justify-center gap-2 rounded-xl border border-warm-200/10 bg-warm-100/[0.02] px-6 text-center",
-          className,
-        )}
-      >
-        <Route className="h-6 w-6 text-warm-100/25" strokeWidth={1.6} />
-        <p className="text-base text-warm-100/45">
-          {coordinates ? t("trip.history.noRoute") : t("trip.history.selectTrip")}
-        </p>
-      </div>
-    );
-  }
+  const retryToken = `${coordinates?.tripId ?? "none"}:${validPoints.length}:${activeStageId ?? "all"}:${tileRetryKey}`;
 
-  const scaleBarMeters = niceScaleBarMeters(projected.metersPerUnit);
-  const scaleBarWidth = scaleBarMeters / projected.metersPerUnit;
-  const scaleBarLabel = formatScaleBar(scaleBarMeters);
+  const isReady = !loading && Boolean(plan && projected && heatmap && coordinates);
+
+  const scaleBarMeters = projected ? niceScaleBarMeters(projected.metersPerUnit) : 0;
+  const scaleBarWidth = projected ? scaleBarMeters / projected.metersPerUnit : 0;
+  const scaleBarLabel = projected ? formatScaleBar(scaleBarMeters) : "";
 
   const validScrub =
-    scrubIndex !== null && scrubIndex >= 0 && scrubIndex < projected.points.length
+    projected &&
+    scrubIndex !== null &&
+    scrubIndex >= 0 &&
+    scrubIndex < projected.points.length &&
+    scrubIndex < validPoints.length
       ? {
           point: projected.points[scrubIndex],
-          coord: coordinates.points[scrubIndex],
+          coord: validPoints[scrubIndex],
         }
       : null;
 
   return (
     <div
       ref={containerRef}
+      data-testid={!loading && !isReady ? "trip-map-empty" : undefined}
       className={cn(
-        "relative overflow-hidden rounded-xl border border-warm-200/12 bg-warm-950/35",
+        "relative overflow-hidden rounded-xl border",
+        isReady
+          ? "border-warm-200/12 bg-warm-950/35"
+          : "flex flex-col items-center justify-center border-warm-200/10 bg-warm-100/[0.02]",
         className,
       )}
     >
-      {/* Memoized dark OpenStreetMap tile layer (auto-falls back to radar grid if offline) */}
-      <RouteMapTiles
-        viewport={viewport}
-        tiles={plan.tiles}
-        tileUrlTemplate={tileUrlTemplate}
-        onLoadedChange={setHasMapTiles}
-      />
-
-      {/* Subtle warm vignette blending map edges into the RenaultMMI cabin frame */}
-      {hasMapTiles ? (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-[5]"
-          style={{
-            background:
-              "radial-gradient(ellipse at center, transparent 58%, rgba(13, 9, 4, 0.52) 100%)",
-          }}
-        />
-      ) : null}
-
-      {/* Memoized route + heatmap SVG */}
-      <RouteMapSvg
-        viewport={viewport}
-        projected={projected}
-        heatmap={heatmap}
-        mapMode={mapMode}
-        activeStageId={activeStageId}
-        hasMapTiles={hasMapTiles}
-        scaleBarWidth={scaleBarWidth}
-        scaleBarLabel={scaleBarLabel}
-        ariaLabel={t("trip.history.mapLabel")}
-      />
-
-      {/* Decoupled live scrub beacon overlay (preserves exact viewBox alignment without re-rendering map/heatmap) */}
-      {validScrub ? (
-        <svg
-          viewBox={`0 0 ${viewport.width} ${viewport.height}`}
-          preserveAspectRatio="xMidYMid meet"
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-20 h-full w-full"
-        >
-          <g
-            style={{
-              transform: `translate3d(${validScrub.point.x}px, ${validScrub.point.y}px, 0)`,
-            }}
-          >
-            <circle r={12} fill="var(--warm-400)" fillOpacity={0.32} />
-            <circle r={5.5} fill="#fff7ea" stroke="var(--warm-500)" strokeWidth={2.2} />
-          </g>
-        </svg>
-      ) : null}
-
-      {/* Top-left overlay mode pills */}
-      <div
-        role="group"
-        aria-label={t("trip.history.mapModeLabel")}
-        className="absolute top-2.5 left-2.5 z-30 flex items-center gap-1 rounded-full border border-warm-200/15 bg-black/60 p-1 backdrop-blur-sm"
-      >
-        {MAP_MODES.map((entry) => {
-          const disabled =
-            (entry.id === "speed" && !heatmap.hasSpeedData) ||
-            (entry.id === "consumption" && !heatmap.hasConsumptionData);
-          const active = mapMode === entry.id;
-          return (
-            <button
-              key={entry.id}
-              type="button"
-              disabled={disabled}
-              aria-pressed={active}
-              onClick={() => onMapModeChange(entry.id)}
-              className={cn(
-                "flex h-10 shrink-0 items-center justify-center rounded-full px-3.5 text-sm tracking-wide transition-colors whitespace-nowrap",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/80",
-                active
-                  ? "bg-warm-500/25 font-medium text-warm-200"
-                  : "text-warm-100/55 hover:text-warm-50",
-                disabled && "cursor-not-allowed opacity-30",
-              )}
-            >
-              {t(entry.labelKey)}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Top-right: either live scrub readout pill OR subtle North indicator */}
-      {validScrub ? (
-        <div
-          data-testid="trip-scrub-readout"
-          className="pointer-events-none absolute top-2.5 right-2.5 z-30 flex items-center gap-2.5 rounded-full border border-warm-500/40 bg-black/75 px-3 py-1 text-xs tabular-nums text-warm-50 backdrop-blur-sm"
-        >
-          <span className="text-warm-300">{formatClock(validScrub.coord.timestamp)}</span>
-          {validScrub.coord.speedKmh !== null ? (
-            <span>{Math.round(validScrub.coord.speedKmh)} km/h</span>
-          ) : null}
-          {validScrub.coord.consumptionLPer100km !== null ? (
-            <span className="text-warm-100/70">
-              {formatConsumptionValue(validScrub.coord.consumptionLPer100km, consumptionUnit)}
-            </span>
-          ) : null}
+      {loading ? (
+        <div className="flex items-center justify-center gap-3 text-sm text-warm-100/45">
+          <span className="h-2 w-2 rounded-full bg-warm-500 animate-pulse" />
+          <span>{t("trip.history.loading")}</span>
+        </div>
+      ) : !plan || !projected || !heatmap || !coordinates ? (
+        <div className="flex flex-col items-center justify-center gap-2 px-6 text-center">
+          <Route className="h-6 w-6 text-warm-100/25" strokeWidth={1.6} />
+          <p className="text-base text-warm-100/45">
+            {coordinates ? t("trip.history.noRoute") : t("trip.history.selectTrip")}
+          </p>
         </div>
       ) : (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute top-2.5 right-3 z-30 flex items-center gap-1 rounded-full bg-black/40 px-2 py-0.5 text-[11px] font-medium tracking-widest text-warm-100/45 backdrop-blur-xs"
-        >
-          <Compass className="h-3.5 w-3.5" strokeWidth={1.8} />
-          <span>N</span>
-        </div>
-      )}
+        <>
+          {/* Memoized map tile layer (auto-falls back to radar grid if offline) */}
+          <RouteMapTiles
+            viewport={viewport}
+            tiles={plan.tiles}
+            tileUrlTemplate={tileUrlTemplate}
+            tileStyle={tileStyle}
+            retryToken={retryToken}
+            onLoadedChange={setHasMapTiles}
+          />
 
-      {/* Bottom-right: heatmap color scale legend and/or OSM attribution */}
-      <div className="pointer-events-none absolute right-3 bottom-2.5 z-30 flex items-center gap-2">
-        {mapMode !== "route" && heatmap.minValue !== null && heatmap.maxValue !== null ? (
-          <div
-            aria-hidden="true"
-            className="flex items-center gap-2 rounded-full bg-black/60 px-2.5 py-1 text-[10px] tabular-nums text-warm-100/75 backdrop-blur-sm"
-          >
-            <span>
-              {mapMode === "speed"
-                ? `${Math.round(heatmap.minValue)} km/h`
-                : formatConsumptionValue(heatmap.minValue, consumptionUnit)}
-            </span>
-            <span
-              className={cn(
-                "h-1.5 w-16 rounded-full",
-                mapMode === "speed"
-                  ? "bg-gradient-to-r from-sky-400 via-warm-400 to-red-400"
-                  : "bg-gradient-to-r from-emerald-400 via-warm-400 to-red-400",
-              )}
+          {/* Subtle warm vignette blending map edges into the RenaultMMI cabin frame */}
+          {hasMapTiles ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[5]"
+              style={{
+                background:
+                  "radial-gradient(ellipse at center, transparent 58%, rgba(13, 9, 4, 0.52) 100%)",
+              }}
             />
-            <span>
-              {mapMode === "speed"
-                ? `${Math.round(heatmap.maxValue)} km/h`
-                : formatConsumptionValue(heatmap.maxValue, consumptionUnit)}
-            </span>
-          </div>
-        ) : null}
+          ) : null}
 
-        {hasMapTiles ? (
-          <span
-            data-testid="trip-map-attribution"
-            className="rounded-full bg-black/50 px-2 py-0.5 text-[9px] tracking-wide text-warm-100/45 backdrop-blur-xs"
+          {/* Memoized route + heatmap SVG */}
+          <RouteMapSvg
+            viewport={viewport}
+            projected={projected}
+            heatmap={heatmap}
+            mapMode={mapMode}
+            activeStageId={activeStageId}
+            hasMapTiles={hasMapTiles}
+            scaleBarWidth={scaleBarWidth}
+            scaleBarLabel={scaleBarLabel}
+            ariaLabel={t("trip.history.mapLabel")}
+          />
+
+          {/* Decoupled live scrub beacon overlay (preserves exact viewBox alignment without re-rendering map/heatmap) */}
+          {validScrub ? (
+            <svg
+              viewBox={`0 0 ${viewport.width} ${viewport.height}`}
+              preserveAspectRatio="xMidYMid meet"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-20 h-full w-full"
+            >
+              <g
+                style={{
+                  transform: `translate3d(${validScrub.point.x}px, ${validScrub.point.y}px, 0)`,
+                }}
+              >
+                <circle r={12} fill="var(--warm-400)" fillOpacity={0.32} />
+                <circle r={5.5} fill="#fff7ea" stroke="var(--warm-500)" strokeWidth={2.2} />
+              </g>
+            </svg>
+          ) : null}
+
+          {/* Top-left overlay mode pills */}
+          <div
+            role="group"
+            aria-label={t("trip.history.mapModeLabel")}
+            className="absolute top-2.5 left-2.5 z-30 flex items-center gap-1 rounded-full border border-warm-200/15 bg-black/60 p-1 backdrop-blur-sm"
           >
-            {t("trip.history.mapAttribution")}
-          </span>
-        ) : null}
-      </div>
+            {MAP_MODES.map((entry) => {
+              const disabled =
+                (entry.id === "speed" && !heatmap.hasSpeedData) ||
+                (entry.id === "consumption" && !heatmap.hasConsumptionData);
+              const active = mapMode === entry.id;
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={active}
+                  onClick={() => onMapModeChange(entry.id)}
+                  className={cn(
+                    "flex h-10 shrink-0 items-center justify-center rounded-full px-3.5 text-sm tracking-wide transition-colors whitespace-nowrap",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/80",
+                    active
+                      ? "bg-warm-500/25 font-medium text-warm-200"
+                      : "text-warm-100/55 hover:text-warm-50",
+                    disabled && "cursor-not-allowed opacity-30",
+                  )}
+                >
+                  {t(entry.labelKey)}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Top-right: either live scrub readout pill OR subtle North indicator */}
+          {validScrub ? (
+            <div
+              data-testid="trip-scrub-readout"
+              className="pointer-events-none absolute top-2.5 right-2.5 z-30 flex items-center gap-2.5 rounded-full border border-warm-500/40 bg-black/75 px-3 py-1 text-xs tabular-nums text-warm-50 backdrop-blur-sm"
+            >
+              <span className="text-warm-300">{formatClock(validScrub.coord.timestamp)}</span>
+              {validScrub.coord.speedKmh !== null ? (
+                <span>{Math.round(validScrub.coord.speedKmh)} km/h</span>
+              ) : null}
+              {validScrub.coord.consumptionLPer100km !== null ? (
+                <span className="text-warm-100/70">
+                  {formatConsumptionValue(validScrub.coord.consumptionLPer100km, consumptionUnit)}
+                </span>
+              ) : null}
+            </div>
+          ) : (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-2.5 right-3 z-30 flex items-center gap-1 rounded-full bg-black/40 px-2 py-0.5 text-[11px] font-medium tracking-widest text-warm-100/45 backdrop-blur-xs"
+            >
+              <Compass className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>N</span>
+            </div>
+          )}
+
+          {/* Bottom-right: heatmap color scale legend and/or OSM attribution */}
+          <div className="pointer-events-none absolute right-3 bottom-2.5 z-30 flex items-center gap-2">
+            {mapMode !== "route" && heatmap.minValue !== null && heatmap.maxValue !== null ? (
+              <div
+                aria-hidden="true"
+                className="flex items-center gap-2 rounded-full bg-black/60 px-2.5 py-1 text-[10px] tabular-nums text-warm-100/75 backdrop-blur-sm"
+              >
+                <span>
+                  {mapMode === "speed"
+                    ? `${Math.round(heatmap.minValue)} km/h`
+                    : formatConsumptionValue(heatmap.minValue, consumptionUnit)}
+                </span>
+                <span
+                  className={cn(
+                    "h-1.5 w-16 rounded-full",
+                    mapMode === "speed"
+                      ? "bg-gradient-to-r from-sky-400 via-warm-400 to-red-400"
+                      : "bg-gradient-to-r from-emerald-400 via-warm-400 to-red-400",
+                  )}
+                />
+                <span>
+                  {mapMode === "speed"
+                    ? `${Math.round(heatmap.maxValue)} km/h`
+                    : formatConsumptionValue(heatmap.maxValue, consumptionUnit)}
+                </span>
+              </div>
+            ) : null}
+
+            {hasMapTiles ? (
+              <span
+                data-testid="trip-map-attribution"
+                className="rounded-full bg-black/50 px-2 py-0.5 text-[9px] tracking-wide text-warm-100/45 backdrop-blur-xs"
+              >
+                {t("trip.history.mapAttribution")}
+              </span>
+            ) : null}
+          </div>
+        </>
+      )}
     </div>
   );
 }

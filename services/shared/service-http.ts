@@ -469,6 +469,16 @@ export abstract class BaseMediaService<TState> {
     /* optional */
   }
 
+  /**
+   * Whether a mutating request to `/api/<route>` should wake a suspended
+   * service (and reset its idle timer). Defaults to `true`. Subclasses can
+   * return `false` for passive updates such as `/api/volume` so audio ducking
+   * does not respawn an idle player.
+   */
+  protected shouldWakeOnRequest(_route: string, _ctx: RouteContext): boolean {
+    return true;
+  }
+
   /** Pushes the current state to every SSE subscriber. */
   protected broadcast(): void {
     this.sse.broadcast(this.getState());
@@ -544,9 +554,11 @@ export abstract class BaseMediaService<TState> {
         return;
       }
 
-      // Any mutating request wakes a suspended service up first: the renderer
-      // can hit "play" on a suspended source and get the expected result.
-      if (ctx.method !== "GET" && ctx.method !== "HEAD") {
+      // Any mutating request wakes a suspended service up first unless the
+      // subclass opts out for that route (e.g. passive `/api/volume` updates):
+      // the renderer can hit "play" on a suspended source and get the expected
+      // result.
+      if (ctx.method !== "GET" && ctx.method !== "HEAD" && this.shouldWakeOnRequest(route, ctx)) {
         await this.resume("request");
         this.touch();
         this.onActivity();

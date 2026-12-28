@@ -15,6 +15,8 @@ export interface ParkingCameraPaneProps {
   showZones: boolean;
   brightnessPct: number;
   contrastPct: number;
+  /** Standard rear-camera horizontal mirror view (default `true`). */
+  mirrored?: boolean;
 }
 
 const CAM_SVG_W = 1180;
@@ -25,6 +27,10 @@ const CROSSBAR_COLOR = {
   warn: "#f59e0b",
   safe: "#22c55e",
 } as const;
+
+function formatDistanceMeters(distanceM: number): string {
+  return distanceM < 1 ? distanceM.toFixed(2) : distanceM.toFixed(1);
+}
 
 /**
  * Full-height right panel: live rear camera stream (USB/V4L2 or MJPEG URL) with
@@ -39,6 +45,7 @@ export function ParkingCameraPane({
   showZones,
   brightnessPct,
   contrastPct,
+  mirrored = true,
 }: ParkingCameraPaneProps) {
   const { t } = useI18n();
   const camera = useParkingCamera(active);
@@ -48,6 +55,15 @@ export function ParkingCameraPane({
     [steeringAngleDeg],
   );
 
+  const leftTrackPath = useMemo(
+    () => pointsToSvgPath(guidelines.leftTrack),
+    [guidelines.leftTrack],
+  );
+  const rightTrackPath = useMemo(
+    () => pointsToSvgPath(guidelines.rightTrack),
+    [guidelines.rightTrack],
+  );
+
   const trackColor =
     showZones && sensors.closestBand === "near"
       ? "#ef4444"
@@ -55,7 +71,11 @@ export function ParkingCameraPane({
         ? "#f97316"
         : "#22c55e";
 
-  const videoFilter = `brightness(${brightnessPct}%) contrast(${contrastPct}%)`;
+  // Omit CSS filter completely at neutral tuning so Chromium keeps hardware video scanout.
+  const videoStyle =
+    brightnessPct === 100 && contrastPct === 100
+      ? undefined
+      : { filter: `brightness(${brightnessPct}%) contrast(${contrastPct}%)` };
   const hasLiveFeed = camera.status === "live-video" || camera.status === "live-stream";
 
   return (
@@ -64,12 +84,19 @@ export function ParkingCameraPane({
       className="relative flex min-w-0 flex-1 overflow-hidden bg-[#060709]"
     >
       {/* Live camera layer */}
-      {camera.status === "live-stream" && camera.streamUrl ? (
+      {camera.streamUrl ? (
         <img
+          ref={camera.imgRef}
           src={camera.streamUrl}
           alt={t("parking.camera.label")}
-          className="h-full w-full object-cover"
-          style={{ filter: videoFilter }}
+          onLoad={camera.onStreamLoad}
+          onError={camera.onStreamError}
+          className={cn(
+            "h-full w-full object-cover transition-opacity duration-300",
+            mirrored && "-scale-x-100",
+            camera.status === "live-stream" ? "opacity-100" : "opacity-0",
+          )}
+          style={videoStyle}
         />
       ) : (
         <video
@@ -79,9 +106,10 @@ export function ParkingCameraPane({
           autoPlay
           className={cn(
             "h-full w-full object-cover transition-opacity duration-300",
+            mirrored && "-scale-x-100",
             camera.status === "live-video" ? "opacity-100" : "opacity-0",
           )}
-          style={{ filter: videoFilter }}
+          style={videoStyle}
         />
       )}
 
@@ -130,7 +158,7 @@ export function ParkingCameraPane({
           <div className="relative z-10 mt-10 flex items-center gap-2.5 rounded-full border border-white/10 bg-black/55 px-4 py-2 text-xs tracking-wide text-warm-100/65 backdrop-blur-md">
             <CameraOff className="size-4 text-warm-400/80" />
             <span>
-              {camera.status === "connecting"
+              {camera.status === "connecting" || camera.status === "signal-lost"
                 ? t("parking.camera.connecting")
                 : t("parking.camera.offline")}
             </span>
@@ -147,19 +175,9 @@ export function ParkingCameraPane({
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-10 h-full w-full"
         >
-          <defs>
-            <filter id="pdc-glow" x="-20%" y="-20%" width="140%" height="140%">
-              <feGaussianBlur stdDeviation="3" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
-          </defs>
-
           {/* Corridor translucent fill */}
           <path
-            d={`${pointsToSvgPath(guidelines.leftTrack)} ${guidelines.rightTrack
+            d={`${leftTrackPath} ${guidelines.rightTrack
               .slice()
               .reverse()
               .map((p) => `L${p.x} ${p.y}`)
@@ -196,7 +214,7 @@ export function ParkingCameraPane({
                   fontFamily="ui-monospace, monospace"
                   fontWeight="700"
                 >
-                  {bar.distanceM.toFixed(1)} m
+                  {formatDistanceMeters(bar.distanceM)} m
                 </text>
               </g>
             );
@@ -212,24 +230,40 @@ export function ParkingCameraPane({
             strokeOpacity="0.55"
           />
 
-          {/* Outer left & right dynamic wheel tracks */}
+          {/* Outer left & right dynamic wheel tracks (double-stroke glow, zero SVG feGaussianBlur) */}
           <path
-            d={pointsToSvgPath(guidelines.leftTrack)}
+            d={leftTrackPath}
             fill="none"
             stroke={trackColor}
-            strokeWidth="5"
+            strokeWidth="12"
+            strokeOpacity="0.22"
             strokeLinecap="round"
             strokeLinejoin="round"
-            filter="url(#pdc-glow)"
           />
           <path
-            d={pointsToSvgPath(guidelines.rightTrack)}
+            d={leftTrackPath}
             fill="none"
             stroke={trackColor}
-            strokeWidth="5"
+            strokeWidth="4.5"
             strokeLinecap="round"
             strokeLinejoin="round"
-            filter="url(#pdc-glow)"
+          />
+          <path
+            d={rightTrackPath}
+            fill="none"
+            stroke={trackColor}
+            strokeWidth="12"
+            strokeOpacity="0.22"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d={rightTrackPath}
+            fill="none"
+            stroke={trackColor}
+            strokeWidth="4.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           />
         </svg>
       )}

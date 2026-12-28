@@ -17,6 +17,25 @@ import {
 /** Epsilon for the stepper lattice check (floats accumulate tiny error). */
 const LATTICE_EPSILON = 1e-9;
 
+/** Default upper bound applied to `text` fields that omit `maxLength`. */
+export const DEFAULT_TEXT_MAX_LENGTH = 128;
+
+/** Rejects C0/C1 control characters and Unicode bidi override/isolate controls. */
+function containsDisallowedTextControl(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (
+      code <= 0x001f ||
+      (code >= 0x007f && code <= 0x009f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isToggle(field: FieldDef): field is Extract<FieldDef, { kind: "toggle" }> {
   return field.kind === "toggle";
 }
@@ -68,6 +87,9 @@ export function isFieldVisible(field: FieldDef, values: SettingsValues): boolean
  *   `min + n*step` lattice point
  * - `stepper`: a finite number already on the lattice and inside the range
  * - `select`: a string that is one of `options`
+ * - `text`: a string free of C0/C1 control and Unicode bidi control characters,
+ *   trimmed of leading/trailing whitespace and at most `maxLength` characters
+ *   (defaulting to {@link DEFAULT_TEXT_MAX_LENGTH} when `maxLength` is omitted)
  *
  * Out-of-range numbers are **rejected, not clamped**, for both numeric kinds.
  * Clamping would make a typo in a schema or a caller indistinguishable from a
@@ -126,9 +148,15 @@ export function normalizeFieldValue(field: FieldDef, value: unknown): FieldValue
     if (typeof value !== "string") {
       throw new Error(`${describe(field)} expects a string`);
     }
+    if (containsDisallowedTextControl(value)) {
+      throw new Error(
+        `${describe(field)} must not contain control or bidirectional control characters`,
+      );
+    }
     const trimmed = value.trim();
-    if (field.maxLength !== undefined && trimmed.length > field.maxLength) {
-      throw new Error(`${describe(field)} must be at most ${field.maxLength} characters`);
+    const maxLength = field.maxLength ?? DEFAULT_TEXT_MAX_LENGTH;
+    if (trimmed.length > maxLength) {
+      throw new Error(`${describe(field)} must be at most ${maxLength} characters`);
     }
     return trimmed;
   }
@@ -205,11 +233,17 @@ export function assertValidField(field: FieldDef, category: CategoryDef): void {
     throw new Error(`${describe(field)} has an invalid maxLength`);
   }
 
-  // Also checks the default's type, lattice and option membership. An
-  // out-of-range default now throws directly inside normalizeFieldValue, so this
-  // only has to catch a default that is off the slider lattice.
+  // Also checks the default's type, lattice, text normalization and option membership.
+  // An out-of-range or invalid default throws directly inside normalizeFieldValue, so
+  // this catches a default that would be mutated during normalization (off-lattice slider
+  // or untrimmed text).
   const normalizedDefault = normalizeFieldValue(field, field.default);
   if (normalizedDefault !== field.default) {
+    if (field.kind === "text") {
+      throw new Error(
+        `default ${JSON.stringify(field.default)} of ${describe(field)} must already be trimmed`,
+      );
+    }
     throw new Error(
       `default ${JSON.stringify(field.default)} of ${describe(field)} is not on its step lattice`,
     );

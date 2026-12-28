@@ -19,19 +19,28 @@ import {
   VALID_ENGINE,
   type VehicleServiceState,
 } from "@shared/vehicle-types.js";
-import type { SampleListener, TelemetrySource } from "../ports.js";
-import type { VehicleSample } from "../types.js";
+import type { EcoTelemetrySample } from "../eco/model.js";
+import type { LocationSource, SampleListener, TelemetrySource } from "../ports.js";
+import type { LocationSample, VehicleSample } from "../types.js";
 import { estimateTankLiters } from "./can-udp.js";
 
 export const DEFAULT_SAMPLE_INTERVAL_MS = 1000;
+export const DEFAULT_ECO_SAMPLE_INTERVAL_MS = 250;
 export const DEFAULT_RECONNECT_BASE_MS = 500;
 export const DEFAULT_RECONNECT_MAX_MS = 10_000;
+
+export interface VehicleLocationSource extends LocationSource {
+  readonly isConnected: boolean;
+  onStatusChange(listener: (connected: boolean) => void): () => void;
+}
 
 export interface VehicleServiceTelemetryOptions {
   /** Base URL of `vehicle-service`, e.g. `"http://127.0.0.1:4600"`. */
   baseUrl: string;
   /** Minimum interval in ms between emitted `VehicleSample`s. Default: `1000`. */
   sampleIntervalMs?: number;
+  /** Minimum interval in ms between emitted `EcoTelemetrySample`s. Default: `250`. */
+  ecoSampleIntervalMs?: number;
   /** Tank capacity in litres for converting `fuelLevelRaw`. Default: `50`. */
   tankCapacityLiters?: number;
   /** Raw `FUEL_LEVEL_RAW` representing a full tank. Default: `56`. */
@@ -89,14 +98,103 @@ export function vehicleStateToSample(
 }
 
 /**
+ * Pure translation from one `vehicle-service` state frame to a high-rate
+ * {@link EcoTelemetrySample} for `EcoTracker`.
+ */
+export function vehicleStateToEcoSample(
+  state: VehicleServiceState,
+  timestampMs: number,
+): EcoTelemetrySample | null {
+  if (!state || !state.connected || !state.vehicle) return null;
+  const v = state.vehicle;
+  const hasEngine = (state.validMask & VALID_ENGINE) !== 0;
+  const hasAbsSpeed = (state.validMask & VALID_ABS_SPEED_BRAKE) !== 0;
+  const timestamp =
+    typeof state.lastPacketAt === "number" && Number.isFinite(state.lastPacketAt)
+      ? state.lastPacketAt
+      : timestampMs;
+
+  return {
+    timestamp,
+    engineRunning: Boolean(v.engineRunning),
+    speedKmh: hasAbsSpeed && Number.isFinite(v.speedKmh) ? v.speedKmh : null,
+    rpm: hasEngine && Number.isFinite(v.rpm) ? v.rpm : null,
+    throttlePct:
+      hasEngine && typeof v.pedals?.throttlePct === "number" && Number.isFinite(v.pedals.throttlePct)
+        ? v.pedals.throttlePct
+        : null,
+    brake: Boolean(v.pedals?.brake),
+    clutch: Boolean(v.pedals?.clutch),
+    fuelRateLph:
+      typeof v.fuelRateLph === "number" && Number.isFinite(v.fuelRateLph) ? v.fuelRateLph : null,
+    coolantTempC:
+      typeof v.coolantTempC === "number" && Number.isFinite(v.coolantTempC) ? v.coolantTempC : null,
+    airConditioning: Boolean(v.climate?.airConditioning),
+    rearDefroster: Boolean(v.climate?.rearDefroster),
+  };
+}
+
+/**
+ * Pure translation from `vehicle-service`'s optional `state.gps` snapshot to a
+ * `TripEngine` {@link LocationSample}. Prefers `receivedAt` (local aligned
+ * epoch ms) over raw GNSS UTC `timestamp` so fixes stay aligned to the local
+ * vehicle timeline even when Pi OS clock and GNSS UTC differ.
+ */
+export function vehicleStateToLocationSample(
+  state: VehicleServiceState,
+  nowMs: number,
+): LocationSample | null {
+  const gps = state?.gps;
+  if (!gps || !gps.connected || gps.fixMode < 2) return null;
+  if (
+    typeof gps.lat !== "number" ||
+    typeof gps.lon !== "number" ||
+    !Number.isFinite(gps.lat) ||
+    !Number.isFinite(gps.lon) ||
+    gps.lat < -90 ||
+    gps.lat > 90 ||
+    gps.lon < -180 ||
+    gps.lon > 180 ||
+    (gps.lat === 0 && gps.lon === 0)
+  ) {
+    return null;
+  }
+
+  const timestamp =
+    typeof gps.receivedAt === "number" && Number.isFinite(gps.receivedAt) && gps.receivedAt > 0
+      ? gps.receivedAt
+      : typeof gps.timestamp === "number" && Number.isFinite(gps.timestamp) && gps.timestamp > 0
+        ? gps.timestamp
+        : nowMs;
+
+  return {
+    timestamp,
+    lat: gps.lat,
+    lon: gps.lon,
+    speedKmh:
+      typeof gps.speedKmh === "number" && Number.isFinite(gps.speedKmh) && gps.speedKmh >= 0
+        ? gps.speedKmh
+        : null,
+    headingDeg:
+      typeof gps.headingDeg === "number" && Number.isFinite(gps.headingDeg)
+        ? gps.headingDeg
+        : null,
+    fixQuality: gps.fixMode,
+  };
+}
+
+/**
  * {@link TelemetrySource} backed by `vehicle-service`'s SSE `/api/events`
- * stream.
+ * stream. Also fans out optional `state.gps` fixes via {@link onLocation} /
+ * {@link asLocationSource} so `trip-service` can share `vehicle-service`'s
+ * single `gpsd` TCP connection.
  */
 export class VehicleServiceTelemetrySource implements TelemetrySource {
   readonly name = "vehicle-service";
 
   private readonly eventsUrl: URL;
   private readonly sampleIntervalMs: number;
+  private readonly ecoSampleIntervalMs: number;
   private readonly tankCapacityLiters: number;
   private readonly fuelLevelRawFull: number;
   private readonly reconnectBaseMs: number;
@@ -104,6 +202,9 @@ export class VehicleServiceTelemetrySource implements TelemetrySource {
   private readonly now: () => number;
   private readonly logger: Logger;
   private readonly listeners = new Set<SampleListener<VehicleSample>>();
+  private readonly ecoListeners = new Set<SampleListener<EcoTelemetrySample>>();
+  private readonly locationListeners = new Set<SampleListener<LocationSample>>();
+  private readonly gpsStatusListeners = new Set<(connected: boolean) => void>();
 
   private running = false;
   private req: http.ClientRequest | null = null;
@@ -112,17 +213,27 @@ export class VehicleServiceTelemetrySource implements TelemetrySource {
   private retryCount = 0;
   private lastEmitAt: number | null = null;
   private lastEmittedSampleTs: number | null = null;
+  private lastEcoEmitAt: number | null = null;
+  private lastEmittedEcoTs: number | null = null;
+  private gpsConnectedState = false;
+  private lastLocationGpsTs: number | null = null;
+  private lastLocationTs: number | null = null;
 
   constructor(options: VehicleServiceTelemetryOptions) {
     const base = options.baseUrl.replace(/\/+$/, "");
     this.eventsUrl = new URL(`${base}/api/events`);
     this.sampleIntervalMs = options.sampleIntervalMs ?? DEFAULT_SAMPLE_INTERVAL_MS;
+    this.ecoSampleIntervalMs = options.ecoSampleIntervalMs ?? DEFAULT_ECO_SAMPLE_INTERVAL_MS;
     this.tankCapacityLiters = options.tankCapacityLiters ?? DEFAULT_TANK_LITERS;
     this.fuelLevelRawFull = options.fuelLevelRawFull ?? FUEL_LEVEL_RAW_FULL;
     this.reconnectBaseMs = options.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS;
     this.reconnectMaxMs = options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS;
     this.now = options.now ?? Date.now;
     this.logger = options.logger ?? createLogger("trip-vehicle-client");
+  }
+
+  get isGpsConnected(): boolean {
+    return this.gpsConnectedState;
   }
 
   start(): void {
@@ -139,6 +250,10 @@ export class VehicleServiceTelemetrySource implements TelemetrySource {
     this.teardownConnection();
     this.lastEmitAt = null;
     this.lastEmittedSampleTs = null;
+    this.lastEcoEmitAt = null;
+    this.lastEmittedEcoTs = null;
+    this.lastLocationGpsTs = null;
+    this.lastLocationTs = null;
     this.retryCount = 0;
   }
 
@@ -146,6 +261,72 @@ export class VehicleServiceTelemetrySource implements TelemetrySource {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+    };
+  }
+
+  onEcoSample(listener: SampleListener<EcoTelemetrySample>): () => void {
+    this.ecoListeners.add(listener);
+    return () => {
+      this.ecoListeners.delete(listener);
+    };
+  }
+
+  onLocation(listener: SampleListener<LocationSample>): () => void {
+    this.locationListeners.add(listener);
+    return () => {
+      this.locationListeners.delete(listener);
+    };
+  }
+
+  onGpsStatusChange(listener: (connected: boolean) => void): () => void {
+    this.gpsStatusListeners.add(listener);
+    return () => {
+      this.gpsStatusListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Returns a {@link LocationSource} view over the same SSE stream so
+   * `TripService` can ingest GNSS fixes fanned out by `vehicle-service`
+   * without opening a second TCP connection to `gpsd`.
+   */
+  asLocationSource(): VehicleLocationSource {
+    const parent = this;
+    const adapterListeners = new Set<SampleListener<LocationSample>>();
+    let active = false;
+    let unsubscribeParent: (() => void) | null = null;
+
+    return {
+      name: "vehicle-service-gps",
+      get isConnected(): boolean {
+        return parent.isGpsConnected;
+      },
+      start(): void {
+        if (active) return;
+        active = true;
+        unsubscribeParent = parent.onLocation((sample) => {
+          if (!active) return;
+          for (const listener of adapterListeners) {
+            listener(sample);
+          }
+        });
+        parent.start();
+      },
+      stop(): void {
+        if (!active) return;
+        active = false;
+        unsubscribeParent?.();
+        unsubscribeParent = null;
+      },
+      onSample(listener: SampleListener<LocationSample>): () => void {
+        adapterListeners.add(listener);
+        return () => {
+          adapterListeners.delete(listener);
+        };
+      },
+      onStatusChange(listener: (connected: boolean) => void): () => void {
+        return parent.onGpsStatusChange(listener);
+      },
     };
   }
 
@@ -243,6 +424,9 @@ export class VehicleServiceTelemetrySource implements TelemetrySource {
 
   private handleState(state: VehicleServiceState): void {
     const nowMs = this.now();
+    this.handleGpsState(state, nowMs);
+    this.handleEcoState(state, nowMs);
+
     const sample = vehicleStateToSample(
       state,
       nowMs,
@@ -254,18 +438,89 @@ export class VehicleServiceTelemetrySource implements TelemetrySource {
     if (this.lastEmittedSampleTs !== null && sample.timestamp <= this.lastEmittedSampleTs) {
       return;
     }
-    if (
-      this.lastEmitAt !== null &&
-      this.sampleIntervalMs > 0 &&
-      nowMs - this.lastEmitAt < this.sampleIntervalMs
-    ) {
-      return;
+    if (this.lastEmitAt !== null && this.sampleIntervalMs > 0) {
+      const elapsed = nowMs - this.lastEmitAt;
+      if (elapsed >= 0 && elapsed < this.sampleIntervalMs) {
+        return;
+      }
     }
 
     this.lastEmitAt = nowMs;
     this.lastEmittedSampleTs = sample.timestamp;
     for (const listener of this.listeners) {
-      listener(sample);
+      try {
+        listener(sample);
+      } catch (err) {
+        this.logger.warn(`vehicle sample listener failed: ${errorMessage(err)}`);
+      }
+    }
+  }
+
+  private handleEcoState(state: VehicleServiceState, nowMs: number): void {
+    if (this.ecoListeners.size === 0) return;
+    const sample = vehicleStateToEcoSample(state, nowMs);
+    if (!sample) return;
+
+    if (this.lastEmittedEcoTs !== null && sample.timestamp <= this.lastEmittedEcoTs) {
+      return;
+    }
+    if (this.lastEcoEmitAt !== null && this.ecoSampleIntervalMs > 0) {
+      const elapsed = nowMs - this.lastEcoEmitAt;
+      if (elapsed >= 0 && elapsed < this.ecoSampleIntervalMs) {
+        return;
+      }
+    }
+
+    this.lastEcoEmitAt = nowMs;
+    this.lastEmittedEcoTs = sample.timestamp;
+    for (const listener of this.ecoListeners) {
+      try {
+        listener(sample);
+      } catch (err) {
+        this.logger.warn(`vehicle eco sample listener failed: ${errorMessage(err)}`);
+      }
+    }
+  }
+
+  private handleGpsState(state: VehicleServiceState, nowMs: number): void {
+    const nextConnected = Boolean(state?.gps?.connected);
+    if (nextConnected !== this.gpsConnectedState) {
+      this.gpsConnectedState = nextConnected;
+      this.emitGpsStatus(nextConnected);
+    }
+
+    const loc = vehicleStateToLocationSample(state, nowMs);
+    if (!loc) return;
+
+    const gpsTs = state.gps?.timestamp ?? null;
+    if (gpsTs !== null && this.lastLocationGpsTs !== null && gpsTs <= this.lastLocationGpsTs) {
+      return;
+    }
+    if (gpsTs === null && this.lastLocationTs !== null && loc.timestamp <= this.lastLocationTs) {
+      return;
+    }
+    if (this.lastLocationTs !== null && loc.timestamp < this.lastLocationTs) {
+      return;
+    }
+
+    this.lastLocationGpsTs = gpsTs;
+    this.lastLocationTs = loc.timestamp;
+    for (const listener of this.locationListeners) {
+      try {
+        listener(loc);
+      } catch (err) {
+        this.logger.warn(`vehicle location listener failed: ${errorMessage(err)}`);
+      }
+    }
+  }
+
+  private emitGpsStatus(connected: boolean): void {
+    for (const listener of this.gpsStatusListeners) {
+      try {
+        listener(connected);
+      } catch (err) {
+        this.logger.warn(`vehicle gps status listener failed: ${errorMessage(err)}`);
+      }
     }
   }
 
@@ -274,6 +529,11 @@ export class VehicleServiceTelemetrySource implements TelemetrySource {
     const req = this.req;
     this.res = null;
     this.req = null;
+
+    if (this.gpsConnectedState) {
+      this.gpsConnectedState = false;
+      this.emitGpsStatus(false);
+    }
 
     if (res) {
       res.removeAllListeners();

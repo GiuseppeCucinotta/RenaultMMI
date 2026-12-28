@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Check, ChevronRight, X } from "lucide-react";
 
 import { VirtualKeyboard } from "@/components/ui/virtual-keyboard";
+import { mockEcoScoreForTrip } from "@/data/eco.mock";
 import { useDragToScroll } from "@/hooks/useDragToScroll";
 import { useTripHistory } from "@/hooks/useTripHistory";
 import { useI18n, type TranslationKey } from "@/i18n";
@@ -18,6 +19,8 @@ import { TripProfileStrip } from "./TripProfileStrip";
 export interface TripHistoryViewProps {
   /** Cross-app jump straight back to Trip Computer. */
   onOpenComputer?: () => void;
+  /** Cross-app jump to EcoTrainer² focused on a specific trip. */
+  onOpenEco?: (tripId: number) => void;
 }
 
 const PERIOD_FILTERS: readonly { id: TripPeriodFilter; labelKey: TranslationKey }[] = [
@@ -41,7 +44,7 @@ const TRIP_PANE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
  * RouteMap (Route / Speed / Consumption heatmaps), synchronized touch-scrubbable
  * profile strip, and safe TripDetailPanel (rename, two-tap merge/split/delete) on the right.
  */
-export function TripHistoryView({ onOpenComputer }: TripHistoryViewProps) {
+export function TripHistoryView({ onOpenComputer, onOpenEco }: TripHistoryViewProps) {
   const { t } = useI18n();
   const reducedMotion = Boolean(useReducedMotion());
   const {
@@ -332,6 +335,15 @@ export function TripHistoryView({ onOpenComputer }: TripHistoryViewProps) {
                   {...(adjacentNext ? { onMergeWithNext: handleMerge } : {})}
                   onRename={() => setRenameDraft(visibleDetail.title ?? "")}
                   onDelete={handleDelete}
+                  ecoScore={
+                    visibleDetail.ecoScore ??
+                    (mode === "mock" ? mockEcoScoreForTrip(visibleDetail.id).ecoScore : null)
+                  }
+                  ecoGrade={
+                    visibleDetail.ecoGrade ??
+                    (mode === "mock" ? mockEcoScoreForTrip(visibleDetail.id).ecoGrade : null)
+                  }
+                  onOpenEco={onOpenEco}
                   className="w-[355px] shrink-0"
                 />
               ) : null}

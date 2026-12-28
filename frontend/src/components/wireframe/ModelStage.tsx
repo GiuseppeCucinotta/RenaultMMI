@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useReducedMotion } from "framer-motion";
 
 import { SettingsContext } from "@/context/settings";
+import { useShellPaused } from "@/context/shell-pause";
 import { isModelId } from "@/lib/wireframe/props";
 import { resolveCarQuality, type QualityTier } from "@/lib/wireframe/quality";
 import { cn } from "@/lib/utils";
@@ -29,8 +30,10 @@ export function ModelStage({ model, label, fallback = null, quality, paused = fa
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<ModelHandle | null>(null);
-  const pausedRef = useRef(paused);
-  pausedRef.current = paused;
+  const shellPaused = useShellPaused();
+  const effectivePaused = paused || shellPaused;
+  const pausedRef = useRef(effectivePaused);
+  pausedRef.current = effectivePaused;
   const settings = useContext(SettingsContext);
   const reducedMotion = Boolean(useReducedMotion());
   const [failed, setFailed] = useState<string | null>(null);
@@ -75,8 +78,8 @@ export function ModelStage({ model, label, fallback = null, quality, paused = fa
   }, [known, reducedMotion, effectiveQuality]);
 
   useEffect(() => {
-    stageRef.current?.setRunning(!paused && !reducedMotion && !document.hidden);
-  }, [paused, reducedMotion]);
+    stageRef.current?.setRunning(!effectivePaused && !reducedMotion && !document.hidden);
+  }, [effectivePaused, reducedMotion]);
 
   if (!known || failed === known) return <>{fallback}</>;
   return (

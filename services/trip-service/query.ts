@@ -12,6 +12,7 @@
  * metrics sum exactly the same stage rows.
  */
 
+import type { EcoGrade } from "../shared/eco-types.js";
 import type { TripStore } from "./store/store.js";
 import type {
   BucketGranularity,
@@ -90,11 +91,15 @@ export interface TripListItem extends TripRecord {
   avgConsumptionKmPerL: number | null;
   /** True when the trip has a stored trajectory to draw. */
   hasRoute: boolean;
+  ecoScore?: number | null;
+  ecoGrade?: EcoGrade | null;
 }
 
 export interface TripDetailReport extends TripDetail {
   stats: TripStats;
   hasRoute: boolean;
+  ecoScore?: number | null;
+  ecoGrade?: EcoGrade | null;
 }
 
 /** Rounds that keep five decimals of litres out of the UI. */
@@ -106,11 +111,20 @@ const MONEY_DIGITS = 2;
 /** Decimation defaults, mirrored from the trajectory module's constants. */
 const MAP_MIN_DISTANCE_M = 20;
 
+export type EcoTripScoreLookup = (
+  tripIds: readonly number[],
+) => Map<number, { ecoScore: number | null; ecoGrade: EcoGrade }>;
+
 export class TripQueryService {
   constructor(
     private readonly store: TripStore,
     private readonly now: () => number = Date.now,
+    private ecoLookup?: EcoTripScoreLookup,
   ) {}
+
+  setEcoScoreLookup(lookup: EcoTripScoreLookup | undefined): void {
+    this.ecoLookup = lookup;
+  }
 
   /* ------------------------------ preferences ---------------------------- */
 
@@ -495,6 +509,10 @@ export class TripQueryService {
   } {
     const { trips, total } = this.store.listTrips(options);
     const ledger = trips.length > 0 ? this.costLedger() : null;
+    const ecoScores =
+      trips.length > 0 && this.ecoLookup
+        ? this.ecoLookup(trips.map((trip) => trip.id))
+        : null;
     return {
       trips: trips.map((trip) => {
         const stages = this.store.listStages(trip.id);
@@ -503,6 +521,7 @@ export class TripQueryService {
             ? (trip.totalFuelLiters / trip.totalDistanceKm) * 100
             : null;
         const derivedCost = ledger ? this.tripCostForStages(stages, ledger) : null;
+        const eco = ecoScores?.get(trip.id);
         return {
           ...trip,
           fuelCost: derivedCost ?? trip.fuelCost,
@@ -510,6 +529,7 @@ export class TripQueryService {
           avgConsumptionLPer100km: consumption,
           avgConsumptionKmPerL: toKmPerL(consumption),
           hasRoute: stages.some((stage) => stage.pointCount > 0),
+          ...(eco ? { ecoScore: eco.ecoScore, ecoGrade: eco.ecoGrade } : {}),
         };
       }),
       total,
@@ -522,7 +542,14 @@ export class TripQueryService {
     const stats = this.statsFor(detail.stages, detail.totalDistanceKm, detail.totalFuelLiters);
     const hasRoute = detail.stages.some((stage) => stage.pointCount > 0);
     const derivedCost = this.tripCostForStages(detail.stages, this.costLedger());
-    return { ...detail, fuelCost: derivedCost ?? detail.fuelCost, stats, hasRoute };
+    const eco = this.ecoLookup?.([tripId]).get(tripId);
+    return {
+      ...detail,
+      fuelCost: derivedCost ?? detail.fuelCost,
+      stats,
+      hasRoute,
+      ...(eco ? { ecoScore: eco.ecoScore, ecoGrade: eco.ecoGrade } : {}),
+    };
   }
 
   private statsFor(

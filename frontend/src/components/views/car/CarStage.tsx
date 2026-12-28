@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { useReducedMotion } from "framer-motion";
 
+import { useShellPaused } from "@/context/shell-pause";
 import { partTones, toneChanges, type StageTarget } from "@/lib/car/sections";
 import type { VehicleScene } from "@/lib/car/vehicle";
 import {
@@ -72,6 +73,8 @@ export function CarStage({
   const placed = useRef(false);
   const tones = useRef<Map<PartId, Tone>>(new Map());
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+  const shellPaused = useShellPaused();
+  const effectivePaused = paused || shellPaused;
   const reducedMotion = Boolean(useReducedMotion());
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -120,8 +123,8 @@ export function CarStage({
   }, [quality]);
 
   useEffect(() => {
-    carRef.current?.setPaused(paused);
-  }, [paused, quality]);
+    carRef.current?.setPaused(effectivePaused);
+  }, [effectivePaused, quality]);
 
   useEffect(() => {
     carRef.current?.setRenderStyle(renderStyle);

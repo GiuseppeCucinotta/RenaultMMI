@@ -1,12 +1,21 @@
 import { useSyncExternalStore } from "react";
 
 import {
+  broadcastPowerState,
+  getWindowPowerApi,
+  onPowerStateSync,
+  requestPowerStateSync,
+} from "@/lib/power/debug-link";
+import {
   createInitialPowerState,
   reducePowerLifecycle,
   type BootMode,
   type PowerEvent,
   type PowerLifecycleState,
 } from "@/lib/power/lifecycle";
+
+// Backward-compatible re-exports while Wave 2 migrates callers to `@/hooks/useVehicle`.
+export { setVehicleOdometerKm, useVehicleOdometerKm } from "@/hooks/useVehicle";
 
 function resolveBootMode(): BootMode {
   if (typeof window !== "undefined") {
@@ -21,23 +30,83 @@ function resolveBootMode(): BootMode {
   return "running";
 }
 
+function isSamePowerState(a: PowerLifecycleState, b: PowerLifecycleState): boolean {
+  return a.phase === b.phase && a.ignition === b.ignition && a.sequenceId === b.sequenceId;
+}
+
 let powerState: PowerLifecycleState = createInitialPowerState(resolveBootMode());
 const powerListeners = new Set<() => void>();
+let bridgeCleanup: (() => void) | null = null;
 
-let liveOdometerKm: number | null = null;
-const odometerListeners = new Set<() => void>();
+function notifyPowerListeners(): void {
+  powerListeners.forEach((listener) => listener());
+}
+
+function applyAuthoritativeState(next: PowerLifecycleState): void {
+  if (isSamePowerState(powerState, next)) return;
+  powerState = next;
+  notifyPowerListeners();
+}
+
+function attachBridge(): void {
+  if (bridgeCleanup || typeof window === "undefined") return;
+
+  const powerApi = getWindowPowerApi();
+  if (powerApi) {
+    let active = true;
+    let receivedPush = false;
+    const unsubscribe = powerApi.onStateChanged((next) => {
+      receivedPush = true;
+      if (active) applyAuthoritativeState(next);
+    });
+    void powerApi
+      .getState()
+      .then((initial) => {
+        if (active && !receivedPush) {
+          applyAuthoritativeState(initial);
+        }
+      })
+      .catch(() => {});
+
+    bridgeCleanup = () => {
+      active = false;
+      unsubscribe();
+    };
+    return;
+  }
+
+  const isDebugRoute = window.location.hash.startsWith("#/debug");
+  const unsubscribe = onPowerStateSync({
+    onState: applyAuthoritativeState,
+    onRequest: isDebugRoute ? undefined : () => powerState,
+  });
+
+  if (isDebugRoute) {
+    requestPowerStateSync();
+  } else {
+    broadcastPowerState(powerState);
+  }
+
+  bridgeCleanup = unsubscribe;
+}
+
+function detachBridge(): void {
+  if (!bridgeCleanup) return;
+  const cleanup = bridgeCleanup;
+  bridgeCleanup = null;
+  cleanup();
+}
 
 function subscribePower(listener: () => void): () => void {
+  if (powerListeners.size === 0) {
+    attachBridge();
+  }
   powerListeners.add(listener);
   return () => {
     powerListeners.delete(listener);
-  };
-}
-
-function subscribeOdometer(listener: () => void): () => void {
-  odometerListeners.add(listener);
-  return () => {
-    odometerListeners.delete(listener);
+    if (powerListeners.size === 0) {
+      detachBridge();
+    }
   };
 }
 
@@ -46,28 +115,22 @@ export function getPowerState(): PowerLifecycleState {
 }
 
 export function dispatchPowerEvent(event: PowerEvent): void {
+  const powerApi = getWindowPowerApi();
+  if (powerApi) {
+    void powerApi
+      .dispatch(event)
+      .then((next) => applyAuthoritativeState(next))
+      .catch(() => {});
+    return;
+  }
+
   const next = reducePowerLifecycle(powerState, event);
   if (next === powerState) return;
   powerState = next;
-  powerListeners.forEach((listener) => listener());
+  notifyPowerListeners();
+  broadcastPowerState(next);
 }
 
 export function usePowerLifecycle(): PowerLifecycleState {
   return useSyncExternalStore(subscribePower, getPowerState, getPowerState);
-}
-
-/** Stores the live CAN odometer reading pushed by `vehicle-service` (`0x5C5`). */
-export function setVehicleOdometerKm(km: number | null): void {
-  const normalized = typeof km === "number" && Number.isFinite(km) && km >= 0 ? km : null;
-  if (normalized === liveOdometerKm) return;
-  liveOdometerKm = normalized;
-  odometerListeners.forEach((listener) => listener());
-}
-
-export function getVehicleOdometerKm(): number | null {
-  return liveOdometerKm;
-}
-
-export function useVehicleOdometerKm(): number | null {
-  return useSyncExternalStore(subscribeOdometer, getVehicleOdometerKm, getVehicleOdometerKm);
 }

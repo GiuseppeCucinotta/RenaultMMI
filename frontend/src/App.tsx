@@ -8,6 +8,7 @@ import { MediaView } from "@/components/views/MediaView";
 import { SettingsView } from "@/components/settings/SettingsView";
 import { TripComputerView } from "@/components/views/trip-computer/TripComputerView";
 import { TripHistoryView } from "@/components/views/trip-history/TripHistoryView";
+import { EcoTrainerView } from "@/components/views/eco/EcoTrainerView";
 import { CarView } from "@/components/views/car/CarView";
 import { DebugPanel } from "@/components/debug/DebugPanel";
 import { VolumeIndicator } from "@/components/VolumeIndicator";
@@ -18,6 +19,7 @@ import { PowerLifecycleOverlay } from "@/components/power/PowerLifecycleOverlay"
 import { SettingsSync } from "@/components/SettingsSync";
 import { useBluetoothContext } from "@/context/bluetooth";
 import { useSettingsContext } from "@/context/settings";
+import { ShellPauseProvider } from "@/context/shell-pause";
 import { isCallInProgress } from "@/lib/phone/pill";
 import type { NavId } from "@/types/navigation";
 import {
@@ -32,8 +34,8 @@ import { DEFAULT_APPS } from "@/data/apps";
 import { DEFAULT_PLAYBACK_FEED, DEFAULT_SOURCE_FEED } from "@/data/media";
 import { useNowPlaying } from "@/hooks/useNowPlaying";
 import { useEntertainmentVolume } from "@/hooks/useEntertainmentVolume";
-import { setVehicle } from "@/hooks/useVehicle";
-import { setVehicleOdometerKm } from "@/hooks/usePowerLifecycle";
+import { setVehicle, setVehicleTelemetryMeta } from "@/hooks/useVehicle";
+import { usePowerLifecycle } from "@/hooks/usePowerLifecycle";
 import { onDebugVehicle } from "@/lib/car/debug-link";
 import { normalizeVehicle } from "@/lib/car/vehicle";
 import { checkVehicleHealth, getVehicleEndpoint, subscribeVehicle } from "@/services/vehicle";
@@ -57,12 +59,20 @@ function App() {
   const [playbackFeed, setPlaybackFeed] = useState<CurrentPlaybackFeed>(DEFAULT_PLAYBACK_FEED);
   const [sourceFeed, setSourceFeed] = useState<SourceFeed>(DEFAULT_SOURCE_FEED);
   const [parkingOpenRequest, setParkingOpenRequest] = useState(0);
+  const [parkingCloseRequest, setParkingCloseRequest] = useState(0);
+  const [parkingOpen, setParkingOpen] = useState(false);
+  const [ecoFocusTripId, setEcoFocusTripId] = useState<number | null>(null);
   const nowPlaying = useNowPlaying(sourceFeed.selectedSourceId, sourceFeed.sources);
   const { setActiveSource } = useEntertainmentVolume();
   const { state: bluetoothState } = useBluetoothContext();
   const { values: settingsValues } = useSettingsContext();
+  const power = usePowerLifecycle();
   const debugOverrideUntilRef = useRef(0);
+  const shellRef = useRef<HTMLDivElement>(null);
   const callInProgress = isCallInProgress(bluetoothState.calls);
+  const powerActive = power.phase !== "running";
+  const inStandby = power.phase === "standby";
+  const shellOccluded = parkingOpen || powerActive;
   const displayReducedMotion = settingsValues.display?.reducedMotion === true;
   const osReducedMotion = Boolean(useReducedMotion());
   const reducedMotion = displayReducedMotion || osReducedMotion;
@@ -83,14 +93,35 @@ function App() {
     });
   }, []);
 
-  const openHome = useCallback(() => navigate("home"), [navigate]);
   const openMedia = useCallback(() => navigate("media"), [navigate]);
-  const openPhone = useCallback(() => navigate("phone"), [navigate]);
+  const openPhoneFromPill = useCallback(() => {
+    setParkingCloseRequest((n) => n + 1);
+    navigate("phone");
+  }, [navigate]);
+  const handleWake = useCallback(() => {
+    setParkingCloseRequest((n) => n + 1);
+    navigate("home");
+  }, [navigate]);
   const openCar = useCallback(() => navigate("car"), [navigate]);
   const openTripComputer = useCallback(() => navigate("trip-computer"), [navigate]);
   const openTripHistory = useCallback(() => navigate("trip-history"), [navigate]);
+  const openEco = useCallback(
+    (tripId?: number) => {
+      setEcoFocusTripId(tripId ?? null);
+      navigate("eco");
+    },
+    [navigate],
+  );
 
   const openParking = useCallback(() => setParkingOpenRequest((n) => n + 1), []);
+
+  // Mark the underlying MMI shell inert whenever a full-screen overlay covers it,
+  // preventing Tab / Enter / Arrow key leaks into hidden views.
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return;
+    el.inert = shellOccluded;
+  }, [shellOccluded]);
 
   const homeApps = useMemo(() => {
     const targets: Record<string, NavId> = {
@@ -102,10 +133,13 @@ function App() {
       if (app.id === "parking") {
         return { ...app, onClick: openParking };
       }
+      if (app.id === "eco") {
+        return { ...app, onClick: () => openEco() };
+      }
       const target = targets[app.id];
       return target ? { ...app, onClick: () => navigate(target) } : app;
     });
-  }, [navigate, openParking]);
+  }, [navigate, openEco, openParking]);
 
   useEffect(() => {
     const ipc = window.ipcRenderer;
@@ -158,10 +192,14 @@ function App() {
         return;
       }
       unsubscribe = subscribeVehicle(baseUrl, (serviceState) => {
-        if (cancelled || !serviceState.connected) return;
+        if (cancelled) return;
+        if (!serviceState.connected) {
+          setVehicleTelemetryMeta({ connected: false, odometerKm: null });
+          return;
+        }
         if (Date.now() < debugOverrideUntilRef.current) return;
         setVehicle(normalizeVehicle(serviceState.vehicle));
-        setVehicleOdometerKm(serviceState.odometerKm);
+        setVehicleTelemetryMeta({ connected: true, odometerKm: serviceState.odometerKm });
       });
     };
 
@@ -212,7 +250,15 @@ function App() {
       case "trip-computer":
         return <TripComputerView onOpenHistory={openTripHistory} />;
       case "trip-history":
-        return <TripHistoryView onOpenComputer={openTripComputer} />;
+        return <TripHistoryView onOpenComputer={openTripComputer} onOpenEco={openEco} />;
+      case "eco":
+        return (
+          <EcoTrainerView
+            initialTripId={ecoFocusTripId}
+            onOpenHistory={openTripHistory}
+            onOpenComputer={openTripComputer}
+          />
+        );
       case "car":
         return <CarView />;
       default:
@@ -224,33 +270,47 @@ function App() {
     <MotionConfig reducedMotion={displayReducedMotion ? "always" : "user"}>
       <div className="h-screen min-h-0 w-full flex justify-start overflow-hidden p-10 relative">
         <Background />
-        <Navbar activeId={activeView} onNavigate={navigate} />
-        <main className="ml-10 flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="relative min-h-0 flex-1 overflow-hidden">
-            <AnimatePresence mode="wait" initial={false} custom={viewTransition.direction}>
-              <motion.div
-                key={activeView}
-                custom={viewTransition.direction}
-                initial="enter"
-                animate="center"
-                exit="exit"
-                variants={pageVariants}
-                transition={{
-                  duration: getViewTransitionDuration(reducedMotion),
-                  ease: VIEW_TRANSITION_TOKENS.ease,
-                }}
-                className="absolute inset-0 overflow-hidden"
-              >
-                {renderView()}
-              </motion.div>
-            </AnimatePresence>
+        <ShellPauseProvider value={shellOccluded}>
+          <div ref={shellRef} className="flex min-h-0 min-w-0 flex-1">
+            <Navbar activeId={activeView} onNavigate={navigate} />
+            <main className="ml-10 flex min-h-0 min-w-0 flex-1 flex-col">
+              <div className="relative min-h-0 flex-1 overflow-hidden">
+                <AnimatePresence mode="wait" initial={false} custom={viewTransition.direction}>
+                  <motion.div
+                    key={activeView}
+                    custom={viewTransition.direction}
+                    initial="enter"
+                    animate="center"
+                    exit="exit"
+                    variants={pageVariants}
+                    transition={{
+                      duration: getViewTransitionDuration(reducedMotion),
+                      ease: VIEW_TRANSITION_TOKENS.ease,
+                    }}
+                    className="absolute inset-0 overflow-hidden"
+                  >
+                    {renderView()}
+                  </motion.div>
+                </AnimatePresence>
+              </div>
+            </main>
           </div>
-        </main>
-        <VolumeIndicator suppressed={callInProgress} />
-        <ParkingCoordinator manualOpenRequest={parkingOpenRequest} reducedMotion={reducedMotion} />
-        <CallPill view={activeView} onOpen={openPhone} />
-        <CallCoordinator />
-        <PowerLifecycleOverlay reducedMotion={reducedMotion} onWake={openHome} />
+        </ShellPauseProvider>
+        <VolumeIndicator suppressed={callInProgress || powerActive} />
+        <ParkingCoordinator
+          manualOpenRequest={parkingOpenRequest}
+          manualCloseRequest={parkingCloseRequest}
+          reducedMotion={reducedMotion}
+          onOpenChange={setParkingOpen}
+        />
+        <CallPill
+          view={activeView}
+          overlayActive={parkingOpen}
+          suppressed={powerActive}
+          onOpen={openPhoneFromPill}
+        />
+        <CallCoordinator suppressed={inStandby} />
+        <PowerLifecycleOverlay reducedMotion={reducedMotion} onWake={handleWake} />
         <SettingsSync />
       </div>
     </MotionConfig>

@@ -62,8 +62,17 @@ export function ParkingSoundSubpage({ onBack, title }: SettingsSubpageProps) {
   const { t } = useI18n();
   const { values, setValue, setValues } = useSettingsContext();
   const stopPreviewRef = useRef<(() => void) | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   const settings = useMemo(() => parkingSettingsFromValues(values.vehicle), [values.vehicle]);
+
+  // Make the dimmed configuration grid truly inert when PDC sound is disabled so
+  // keyboard focus cannot land on or activate dimmed controls.
+  useEffect(() => {
+    if (bodyRef.current) {
+      bodyRef.current.inert = !settings.soundEnabled;
+    }
+  }, [settings.soundEnabled]);
 
   const stopPreview = useCallback(() => {
     stopPreviewRef.current?.();
@@ -173,6 +182,7 @@ export function ParkingSoundSubpage({ onBack, title }: SettingsSubpageProps) {
             )}
             <span>{t("settings.subpages.parkingSound.enabled")}</span>
             <Switch
+              data-settings-focusable
               checked={settings.soundEnabled}
               onClick={() => handleToggleEnabled(!settings.soundEnabled)}
               aria-label={t("settings.subpages.parkingSound.enabled")}
@@ -181,6 +191,7 @@ export function ParkingSoundSubpage({ onBack, title }: SettingsSubpageProps) {
 
           <Button
             type="button"
+            data-settings-focusable
             variant="outline"
             size="sm"
             disabled={isDefault}
@@ -195,6 +206,8 @@ export function ParkingSoundSubpage({ onBack, title }: SettingsSubpageProps) {
 
       {/* Main two-column studio body */}
       <div
+        ref={bodyRef}
+        aria-disabled={!settings.soundEnabled}
         className={cn(
           "grid min-h-0 flex-1 grid-cols-12 gap-6 transition-opacity duration-200",
           !settings.soundEnabled && "pointer-events-none opacity-45",
@@ -223,6 +236,8 @@ export function ParkingSoundSubpage({ onBack, title }: SettingsSubpageProps) {
                 <button
                   key={id}
                   type="button"
+                  data-settings-focusable={settings.soundEnabled ? "" : undefined}
+                  disabled={!settings.soundEnabled}
                   aria-pressed={selected}
                   onClick={() => handleSelectPack(id)}
                   className={cn(
@@ -265,7 +280,38 @@ export function ParkingSoundSubpage({ onBack, title }: SettingsSubpageProps) {
         <section className="col-span-5 flex min-h-0 flex-col justify-between rounded-2xl border border-white/10 bg-white/[0.03] p-5">
           <div className="space-y-5">
             {/* Pitch */}
-            <div className="space-y-2.5">
+            <div
+              data-settings-focusable={settings.soundEnabled ? "" : undefined}
+              data-settings-row-kind="slider"
+              tabIndex={settings.soundEnabled ? 0 : -1}
+              className="-m-1 space-y-2.5 rounded-xl p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/80"
+            >
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-hidden="true"
+                data-settings-step="down"
+                disabled={!settings.soundEnabled || settings.soundPitchSemitones <= PARKING_PITCH_MIN}
+                onClick={() => {
+                  const next = Math.max(PARKING_PITCH_MIN, settings.soundPitchSemitones - 1);
+                  void setValue("vehicle", "parkingSoundPitch", next);
+                  playPreview({ pitchSemitones: next, distanceCm: 85, pulses: 1 });
+                }}
+                className="sr-only"
+              />
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-hidden="true"
+                data-settings-step="up"
+                disabled={!settings.soundEnabled || settings.soundPitchSemitones >= PARKING_PITCH_MAX}
+                onClick={() => {
+                  const next = Math.min(PARKING_PITCH_MAX, settings.soundPitchSemitones + 1);
+                  void setValue("vehicle", "parkingSoundPitch", next);
+                  playPreview({ pitchSemitones: next, distanceCm: 85, pulses: 1 });
+                }}
+                className="sr-only"
+              />
               <div className="flex items-baseline justify-between">
                 <span className="text-sm font-medium text-warm-100/85">
                   {t("settings.subpages.parkingSound.pitch")}
@@ -279,6 +325,7 @@ export function ParkingSoundSubpage({ onBack, title }: SettingsSubpageProps) {
                 min={PARKING_PITCH_MIN}
                 max={PARKING_PITCH_MAX}
                 step={1}
+                disabled={!settings.soundEnabled}
                 onValueChange={handlePitchChange}
                 onValueCommit={handlePitchCommit}
                 aria-label={t("settings.subpages.parkingSound.pitch")}
@@ -291,7 +338,38 @@ export function ParkingSoundSubpage({ onBack, title }: SettingsSubpageProps) {
             </div>
 
             {/* Volume */}
-            <div className="space-y-2.5">
+            <div
+              data-settings-focusable={settings.soundEnabled ? "" : undefined}
+              data-settings-row-kind="slider"
+              tabIndex={settings.soundEnabled ? 0 : -1}
+              className="-m-1 space-y-2.5 rounded-xl p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/80"
+            >
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-hidden="true"
+                data-settings-step="down"
+                disabled={!settings.soundEnabled || settings.soundVolumePct <= PARKING_VOLUME_MIN}
+                onClick={() => {
+                  const next = Math.max(PARKING_VOLUME_MIN, settings.soundVolumePct - 5);
+                  void setValue("vehicle", "parkingSoundVolume", next);
+                  playPreview({ volumePct: next, distanceCm: 85, pulses: 1 });
+                }}
+                className="sr-only"
+              />
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-hidden="true"
+                data-settings-step="up"
+                disabled={!settings.soundEnabled || settings.soundVolumePct >= PARKING_VOLUME_MAX}
+                onClick={() => {
+                  const next = Math.min(PARKING_VOLUME_MAX, settings.soundVolumePct + 5);
+                  void setValue("vehicle", "parkingSoundVolume", next);
+                  playPreview({ volumePct: next, distanceCm: 85, pulses: 1 });
+                }}
+                className="sr-only"
+              />
               <div className="flex items-baseline justify-between">
                 <span className="text-sm font-medium text-warm-100/85">
                   {t("settings.subpages.parkingSound.volume")}
@@ -305,6 +383,7 @@ export function ParkingSoundSubpage({ onBack, title }: SettingsSubpageProps) {
                 min={PARKING_VOLUME_MIN}
                 max={PARKING_VOLUME_MAX}
                 step={5}
+                disabled={!settings.soundEnabled}
                 onValueChange={handleVolumeChange}
                 onValueCommit={handleVolumeCommit}
                 aria-label={t("settings.subpages.parkingSound.volume")}
@@ -323,6 +402,8 @@ export function ParkingSoundSubpage({ onBack, title }: SettingsSubpageProps) {
                 <button
                   key={item.id}
                   type="button"
+                  data-settings-focusable={settings.soundEnabled ? "" : undefined}
+                  disabled={!settings.soundEnabled}
                   onClick={() =>
                     playPreview({
                       distanceCm: item.distanceCm,

@@ -963,3 +963,65 @@ test("text fields trim whitespace, enforce maxLength, persist, and reset to defa
     assert.equal(reset.body.values.driverName, "Giuseppe");
   });
 });
+
+test("text fields reject C0/C1 control and Unicode bidi control characters", async () => {
+  await withSettingsService({}, async ({ base }) => {
+    const samples = [
+      "Marco\u0000",
+      "Line1\nLine2",
+      "Tab\tName",
+      "Del\u007FChar",
+      "C1\u0085Ctrl",
+      "Bidi\u202EOverride",
+      "Isolate\u2066Text",
+    ];
+    for (const bad of samples) {
+      const response = await apiPatch<ErrorBody>(`${base}/api/values/system`, {
+        values: { driverName: bad },
+      });
+      assert.equal(response.status, 400, `expected 400 for ${JSON.stringify(bad)}`);
+      assert.match(response.body.error, /driverName/);
+      assert.match(response.body.error, /control/i);
+    }
+
+    // Stored value remains untouched.
+    const after = await apiGet<CategoryValuesBody>(`${base}/api/values/system`);
+    assert.equal(after.body.values.driverName, "Giuseppe");
+  });
+});
+
+test("text fields enforce the default 128-character fallback maxLength and clear untrimmed-default errors", async () => {
+  // Untrimmed text default reports a text-specific schema error (not step-lattice).
+  rejectsFixture(
+    { fields: [field({ id: "note", kind: "text", default: "  untrimmed  " })] },
+    /must already be trimmed/,
+  );
+
+  // Text field omitting maxLength still enforces the 128-character fallback limit.
+  const registry = createRegistry(
+    [
+      fixture({
+        fields: [field({ id: "note", kind: "text", default: "" })],
+      }),
+    ],
+    ["test-fixture"],
+  );
+  const storePath = uniqueStorePath("text-fallback-max");
+  try {
+    await withSettingsService({ registry, storePath }, async ({ base }) => {
+      const ok = await apiPatch<CategoryValuesBody>(`${base}/api/values/test-fixture`, {
+        values: { note: "x".repeat(128) },
+      });
+      assert.equal(ok.status, 200);
+      assert.equal(ok.body.values.note, "x".repeat(128));
+
+      const tooLong = await apiPatch<ErrorBody>(`${base}/api/values/test-fixture`, {
+        values: { note: "x".repeat(129) },
+      });
+      assert.equal(tooLong.status, 400);
+      assert.match(tooLong.body.error, /at most 128 characters/);
+    });
+  } finally {
+    await fs.rm(storePath, { force: true });
+  }
+});

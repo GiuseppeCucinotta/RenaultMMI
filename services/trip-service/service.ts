@@ -24,7 +24,11 @@ import {
 import type { Logger } from "../shared/logger.js";
 import { createLogger } from "../shared/logger.js";
 import type { TripConfig } from "./config.js";
-import type { SettingsPort } from "./ports.js";
+import type { EcoTelemetrySample } from "./eco/model.js";
+import { createEcoRoutes } from "./eco/routes.js";
+import { EcoStore } from "./eco/store.js";
+import { EcoTracker } from "./eco/tracker.js";
+import type { SampleListener, SettingsPort } from "./ports.js";
 import { staticPreferences } from "./settings/client.js";
 import { HttpSettingsProvider } from "./settings/client.js";
 import { createMaintenanceRoutes, currentMaintenance } from "./maintenance/routes.js";
@@ -35,7 +39,6 @@ import { TripQueryService } from "./query.js";
 import { createTripRoutes } from "./routes.js";
 import { TripStore } from "./store/store.js";
 import { TripEngine, shutdownEngine } from "./trip/engine.js";
-import { GpsdLocationSource } from "./telemetry/gpsd-client.js";
 import { createSimulatedSources, DriveSimulator } from "./telemetry/simulator.js";
 import type { TelemetrySource, LocationSource } from "./ports.js";
 import type { TripIngestStatus, TripState } from "./types.js";
@@ -82,6 +85,8 @@ export class TripService extends BaseMediaService<TripState> {
   private simulator: DriveSimulator | null = null;
   private readonly ownsStore: boolean;
   private readonly maintenance: MaintenanceStore;
+  private readonly ecoStore: EcoStore;
+  private readonly eco: EcoTracker;
   private readonly tileCache: TileCache | null;
   private readonly tilePrefetcher: TilePrefetcher | null;
   private readonly now: () => Date;
@@ -93,6 +98,12 @@ export class TripService extends BaseMediaService<TripState> {
   private odometerSeenKm: number | null = null;
   /** Wall-clock ms when the most recent real telemetry sample arrived (for idle auto-suspend guard). */
   private lastTelemetryReceivedAt: number | null = null;
+  /** Wall-clock ms when the most recent real GPS fix arrived (for idle auto-suspend guard). */
+  private lastLocationReceivedAt: number | null = null;
+  private unsubTelemetry: (() => void) | null = null;
+  private unsubEcoTelemetry: (() => void) | null = null;
+  private unsubLocation: (() => void) | null = null;
+  private unsubLocationStatus: (() => void) | null = null;
   private ingestStatus: TripIngestStatus;
 
   constructor(config: TripConfig, options: TripServiceOptions = {}) {
@@ -111,7 +122,18 @@ export class TripService extends BaseMediaService<TripState> {
     this.ownsStore = options.store === undefined;
     this.query = new TripQueryService(this.store);
     this.maintenance = new MaintenanceStore(this.store.database);
+    this.ecoStore = new EcoStore(this.store.database);
     this.now = options.now ?? (() => new Date());
+    this.eco = new EcoTracker({
+      ecoStore: this.ecoStore,
+      tripStore: this.store,
+      query: this.query,
+      now: () => this.now().getTime(),
+      onChange: () => {
+        this.broadcast();
+      },
+    });
+    this.query.setEcoScoreLookup((tripIds) => this.eco.tripScoreMap(tripIds));
     this.odometerSeenKm = this.maintenance.odometerKm();
 
     if (options.preferences) {
@@ -145,7 +167,15 @@ export class TripService extends BaseMediaService<TripState> {
       flushIntervalMs: config.flushIntervalMs,
       onChange: () => {
         this.broadcast();
+      },
+      onTripMutated: () => {
         this.tilePrefetcher?.scheduleSync();
+      },
+      stageLifecycle: {
+        onStagePersisted: (stageId, tripId, ts) => this.eco.onStagePersisted(stageId, tripId, ts),
+        onStageFlushed: (stageId, tripId, ts) => this.eco.onStageFlushed(stageId, tripId, ts),
+        onStageClosed: (stageId, ts) => this.eco.onStageClosed(stageId, ts),
+        onStageDiscarded: (stageId) => this.eco.onStageDiscarded(stageId),
       },
     });
 
@@ -165,13 +195,13 @@ export class TripService extends BaseMediaService<TripState> {
 
     if (options.tilePrefetcher !== undefined) {
       this.tilePrefetcher = options.tilePrefetcher;
-    } else if (this.tileCache && config.tilePrefetchEnabled) {
+    } else if (this.tileCache && this.tileCache.hasUpstream) {
       this.tilePrefetcher = new TilePrefetcher({
         cache: this.tileCache,
         store: this.store,
         query: this.query,
         preferences: () => this.engine.preferencesSnapshot,
-        enabled: true,
+        enabled: Boolean(config.tilePrefetchEnabled),
         intervalMs: config.tilePrefetchIntervalMs,
         homeRadiusKm: config.tilePrefetchHomeRadiusKm,
         logger,
@@ -209,14 +239,60 @@ export class TripService extends BaseMediaService<TripState> {
 
     this.settingsClient?.start();
 
-    this.telemetry?.onSample((sample) => {
-      if (this.simulator === null) {
-        this.lastTelemetryReceivedAt = this.now().getTime();
-      }
-      this.engine.ingestSample(sample);
-      this.observeOdometer(sample.odometerKm);
-    });
-    this.location?.onSample((sample) => this.engine.ingestLocation(sample));
+    const ecoCapable = this.telemetry as
+      | (TelemetrySource & {
+          onEcoSample?: (listener: SampleListener<EcoTelemetrySample>) => () => void;
+        })
+      | null;
+    const hasNativeEcoStream = Boolean(ecoCapable && typeof ecoCapable.onEcoSample === "function");
+
+    this.unsubTelemetry =
+      this.telemetry?.onSample((sample) => {
+        if (this.simulator === null) {
+          this.lastTelemetryReceivedAt = this.now().getTime();
+        }
+        this.engine.ingestSample(sample);
+        this.observeOdometer(sample.odometerKm);
+        if (!hasNativeEcoStream) {
+          this.eco.ingestSample(
+            {
+              timestamp: sample.timestamp,
+              engineRunning: sample.ignition,
+              speedKmh: sample.speedKmh,
+              rpm: sample.engineRpm,
+              throttlePct: null,
+              brake: false,
+              clutch: false,
+              fuelRateLph: sample.fuelFlowLph,
+              coolantTempC: null,
+              airConditioning: false,
+              rearDefroster: false,
+            },
+            this.engine.activeStageContext(),
+          );
+        }
+      }) ?? null;
+
+    if (hasNativeEcoStream && ecoCapable?.onEcoSample) {
+      this.unsubEcoTelemetry = ecoCapable.onEcoSample((ecoSample) => {
+        this.eco.ingestSample(ecoSample, this.engine.activeStageContext());
+      });
+    }
+    this.unsubLocation =
+      this.location?.onSample((sample) => {
+        if (this.simulator === null) {
+          this.lastLocationReceivedAt = this.now().getTime();
+        }
+        this.engine.ingestLocation(sample);
+      }) ?? null;
+    const statusAwareLocation = this.location as
+      | (LocationSource & {
+          onStatusChange?: (listener: () => void) => () => void;
+        })
+      | null;
+    if (statusAwareLocation && typeof statusAwareLocation.onStatusChange === "function") {
+      this.unsubLocationStatus = statusAwareLocation.onStatusChange(() => this.broadcast());
+    }
     this.telemetry?.start();
     this.location?.start();
     this.tilePrefetcher?.start();
@@ -233,6 +309,15 @@ export class TripService extends BaseMediaService<TripState> {
   protected onStop(): void {
     this.tilePrefetcher?.stop();
     this.settingsClient?.stop();
+    this.unsubLocationStatus?.();
+    this.unsubLocationStatus = null;
+    this.unsubEcoTelemetry?.();
+    this.unsubEcoTelemetry = null;
+    this.unsubTelemetry?.();
+    this.unsubTelemetry = null;
+    this.unsubLocation?.();
+    this.unsubLocation = null;
+    this.eco.flushBeforeShutdown();
     shutdownEngine(
       this.engine,
       {
@@ -245,6 +330,7 @@ export class TripService extends BaseMediaService<TripState> {
     this.simulator = null;
     this.engine.dispose();
     this.preferences.dispose();
+    (this.tileCache as (TileCache & { close?: () => void }) | null)?.close?.();
     if (this.ownsStore) this.store.close();
   }
 
@@ -279,9 +365,18 @@ export class TripService extends BaseMediaService<TripState> {
   protected isBusy(): boolean {
     if (this.simulator !== null && !this.simulator.finished) return true;
     if (this.engine.status().activeStageId !== null) return true;
+    const prefetcher = this.tilePrefetcher as (TilePrefetcher & { isRunning?: boolean }) | null;
+    if (prefetcher && Boolean(prefetcher.isRunning ?? prefetcher.status().running)) return true;
+    const nowMs = this.now().getTime();
     if (
       this.lastTelemetryReceivedAt !== null &&
-      this.now().getTime() - this.lastTelemetryReceivedAt < TripService.TELEMETRY_ACTIVE_WINDOW_MS
+      nowMs - this.lastTelemetryReceivedAt < TripService.TELEMETRY_ACTIVE_WINDOW_MS
+    ) {
+      return true;
+    }
+    if (
+      this.lastLocationReceivedAt !== null &&
+      nowMs - this.lastLocationReceivedAt < TripService.TELEMETRY_ACTIVE_WINDOW_MS
     ) {
       return true;
     }
@@ -322,6 +417,7 @@ export class TripService extends BaseMediaService<TripState> {
       tripCount: this.store.tripCount(),
       dataRevision: this.dataRevision,
       maintenance: this.maintenanceState(),
+      eco: this.eco.sseState(),
     };
   }
 
@@ -335,6 +431,7 @@ export class TripService extends BaseMediaService<TripState> {
         this.broadcast();
       },
     });
+    const ecoRoutes = createEcoRoutes({ tracker: this.eco });
     const trips = createTripRoutes({
       store: this.store,
       query: this.query,
@@ -350,6 +447,7 @@ export class TripService extends BaseMediaService<TripState> {
       broadcast: () => this.broadcast(),
       onDataChange: () => {
         this.dataRevision += 1;
+        this.eco.notifyMutation();
         this.broadcast();
         this.tilePrefetcher?.scheduleSync();
       },
@@ -358,17 +456,21 @@ export class TripService extends BaseMediaService<TripState> {
       gpsConnected: () => this.isGpsConnected(),
       tileCache: this.tileCache,
       tilePrefetcher: this.tilePrefetcher,
+      now: () => this.now().getTime(),
+      eco: this.eco,
       logger: this.logger,
     });
-    return { ...trips, ...maintenance };
+    return { ...trips, ...maintenance, ...ecoRoutes };
   }
 
   /* ------------------------------- internals ----------------------------- */
 
   private isGpsConnected(): boolean {
     if (this.simulator !== null) return true;
-    if (this.location instanceof GpsdLocationSource) return this.location.isConnected;
-    return this.location !== null;
+    const loc = this.location as (LocationSource & { isConnected?: boolean }) | null;
+    if (!loc) return false;
+    if (typeof loc.isConnected === "boolean") return loc.isConnected;
+    return true;
   }
 
   private maintenanceState(): TripState["maintenance"] {

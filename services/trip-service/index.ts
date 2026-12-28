@@ -35,7 +35,9 @@ async function main(): Promise<void> {
           sampleIntervalMs: config.gpsdSampleIntervalMs,
           logger,
         })
-      : undefined;
+      : telemetry
+        ? telemetry.asLocationSource()
+        : undefined;
 
   const service = new TripService(config, {
     logger,
@@ -51,6 +53,8 @@ async function main(): Promise<void> {
   }
   if (location && config.gpsdHost) {
     logger.log(`gpsd location attached: ${config.gpsdHost}:${config.gpsdPort ?? 2947}`);
+  } else if (location && telemetry) {
+    logger.log("gps location wired via vehicle-service SSE fan-out");
   }
   if (config.devMode) logger.log("dev endpoints enabled: POST /api/dev/simulation");
 }

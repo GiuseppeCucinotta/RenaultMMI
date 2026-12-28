@@ -22,6 +22,7 @@
  * service exposes its control endpoint only in that case.
  */
 
+import type { EcoTelemetrySample } from "../eco/model.js";
 import type { LocationSource, SampleListener, TelemetrySource } from "../ports.js";
 import type { LocationSample, VehicleSample } from "../types.js";
 
@@ -189,7 +190,9 @@ export class DriveSimulator {
   private readonly origin: { lat: number; lon: number };
   private readonly withLocation: boolean;
   private readonly vehicleListeners = new Set<SampleListener<VehicleSample>>();
+  private readonly ecoListeners = new Set<SampleListener<EcoTelemetrySample>>();
   private readonly locationListeners = new Set<SampleListener<LocationSample>>();
+  private prevSpeedKmh = 0;
 
   private state: SimulatorState;
   private running = false;
@@ -254,6 +257,11 @@ export class DriveSimulator {
   onSample(listener: SampleListener<VehicleSample>): () => void {
     this.vehicleListeners.add(listener);
     return () => this.vehicleListeners.delete(listener);
+  }
+
+  onEcoSample(listener: SampleListener<EcoTelemetrySample>): () => void {
+    this.ecoListeners.add(listener);
+    return () => this.ecoListeners.delete(listener);
   }
 
   onLocationSample(listener: SampleListener<LocationSample>): () => void {
@@ -391,6 +399,48 @@ export class DriveSimulator {
 
   private emit(sample: VehicleSample): void {
     for (const listener of this.vehicleListeners) listener(sample);
+
+    if (this.ecoListeners.size > 0) {
+      const speed = sample.speedKmh ?? 0;
+      const accelMps2 = (speed - this.prevSpeedKmh) / 3.6;
+      const elapsedS = this.state.elapsedMs / 1000;
+      // Periodic gentle lift-off / coasting windows (~12% of driving) so simulated
+      // drives exercise genuine fuel cut-off alongside acceleration and cruising.
+      const inCoastCycle = sample.ignition && speed >= 22 && Math.floor(elapsedS / 5) % 8 === 7;
+      const braking = sample.ignition && accelMps2 < -1.2;
+      const throttlePct = !sample.ignition
+        ? 0
+        : inCoastCycle || braking
+          ? 0
+          : speed <= 2
+            ? 0
+            : Math.min(85, Math.max(8, Math.round(14 + speed * 0.24 + Math.max(0, accelMps2) * 22)));
+      const fuelRateLph = !sample.ignition
+        ? 0
+        : inCoastCycle
+          ? 0
+          : speed <= 2
+            ? 0.75
+            : Math.max(0.8, (this.scenario.baseConsumptionLPer100km / 100) * speed);
+      // Coolant warms from 34°C up to 88°C over the first ~4 minutes of driving.
+      const coolantTempC = Math.min(88, Math.round(34 + elapsedS * 0.22));
+      const ecoSample: EcoTelemetrySample = {
+        timestamp: sample.timestamp,
+        engineRunning: sample.ignition,
+        speedKmh: sample.speedKmh,
+        rpm: sample.engineRpm,
+        throttlePct,
+        brake: braking,
+        clutch: false,
+        fuelRateLph,
+        coolantTempC,
+        airConditioning: this.scenario.id !== "urban" && sample.ignition,
+        rearDefroster: false,
+      };
+      for (const listener of this.ecoListeners) listener(ecoSample);
+    }
+    this.prevSpeedKmh = sample.speedKmh ?? 0;
+
     if (!this.withLocation) return;
 
     const location: LocationSample = {
@@ -435,6 +485,10 @@ export class SimulatedTelemetrySource implements TelemetrySource {
 
   onSample(listener: SampleListener<VehicleSample>): () => void {
     return this.simulator.onSample(listener);
+  }
+
+  onEcoSample(listener: SampleListener<EcoTelemetrySample>): () => void {
+    return this.simulator.onEcoSample(listener);
   }
 }
 

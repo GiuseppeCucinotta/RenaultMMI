@@ -1,6 +1,6 @@
-import { useState } from "react";
 import { Power } from "lucide-react";
 
+import { usePowerLifecycle } from "@/hooks/usePowerLifecycle";
 import { sendDebugPower } from "@/lib/power/debug-link";
 import {
   IGNITION_STATES,
@@ -44,21 +44,13 @@ function Chip({
 
 /**
  * Debug controls for the vehicle power & start/stop sequences (`Welcome`, `Goodbye`, `Standby`).
- * Sends typed {@link PowerEvent} payloads to the main window via IPC or BroadcastChannel.
+ * Reads live authoritative state via {@link usePowerLifecycle} and dispatches typed
+ * {@link PowerEvent} payloads to the power manager / main window.
  */
 export function PowerPanel() {
-  const [simulatedIgnition, setSimulatedIgnition] = useState<IgnitionState>("ignition");
+  const power = usePowerLifecycle();
 
   const emit = (event: PowerEvent) => {
-    if (event.type === "ignition") {
-      setSimulatedIgnition(event.value);
-    } else if (event.type === "standby" || event.type === "driver_door_open") {
-      setSimulatedIgnition("off");
-    } else if (event.type === "goodbye" || event.type === "wake") {
-      setSimulatedIgnition("accessory");
-    } else if (event.type === "force_running" || event.type === "engine_start") {
-      setSimulatedIgnition("ignition");
-    }
     sendDebugPower(event);
   };
 
@@ -70,7 +62,7 @@ export function PowerPanel() {
           Power &amp; Lifecycle
         </h2>
         <span className="ml-auto font-mono text-[10px] uppercase tracking-wider text-white/40">
-          Ignition · {simulatedIgnition}
+          Phase · {power.phase} / Ignition · {power.ignition}
         </span>
       </div>
 
@@ -81,7 +73,7 @@ export function PowerPanel() {
             <Chip
               key={state}
               label={IGNITION_LABEL[state]}
-              active={simulatedIgnition === state}
+              active={power.ignition === state}
               onClick={() => emit({ type: "ignition", value: state })}
             />
           ))}

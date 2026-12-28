@@ -200,6 +200,12 @@ export interface RefuelInput {
   stageId: number | null;
 }
 
+export interface RecentTripRouteRow {
+  tripId: number;
+  stages: Array<{ id: number; startTime: number; endTime: number | null }>;
+  coordinates: Array<{ timestamp: number; lat: number; lon: number; speedKmh: number | null }>;
+}
+
 export interface TripWriter {
   openTrip(startTime: number, startOdometerKm: number | null): number;
   getOpenTrip(): TripRecord | null;
@@ -208,6 +214,13 @@ export interface TripWriter {
   openStage(tripId: number, startTime: number, startOdometerKm: number | null): number;
   updateStage(stageId: number, patch: StagePatch): void;
   finishStage(stageId: number, patch: StagePatch): void;
+  /** Commits pending coordinates + stage totals (and optional trip recompute) in one transaction. */
+  flushStageSnapshot?(
+    stageId: number,
+    patch: StagePatch,
+    coordinates: readonly StoredCoordinate[],
+    finish: boolean,
+  ): void;
   /** Removes a stage that never became a real drive. */
   deleteStage(stageId: number): void;
   appendCoordinates(stageId: number, points: readonly StoredCoordinate[]): void;
@@ -235,6 +248,7 @@ const STAGE_SELECT = `
 
 export class TripStore implements TripWriter {
   private readonly db: DatabaseSync;
+  private txDepth = 0;
 
   constructor(path: string) {
     // `node:sqlite` will create the file but **not** the directory holding it,
@@ -258,6 +272,7 @@ export class TripStore implements TripWriter {
     } catch (error) {
       throw new Error(`${(error as Error).message} (trip database: ${path})`);
     }
+    this.db.exec("PRAGMA busy_timeout = 5000");
     if (path !== ":memory:") {
       // WAL lets the UI read while samples are being written; NORMAL is the
       // right durability trade for a device that can lose power at any moment.
@@ -272,14 +287,33 @@ export class TripStore implements TripWriter {
     return this.db;
   }
 
-  /** Runs `fn` inside a transaction, rolling back on any throw. */
+  /** Runs `fn` inside a transaction (or savepoint if nested), rolling back on any throw. */
   transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      const sp = `sp_${this.txDepth}`;
+      this.db.exec(`SAVEPOINT ${sp}`);
+      this.txDepth += 1;
+      try {
+        const result = fn();
+        this.txDepth -= 1;
+        this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+        return result;
+      } catch (error) {
+        this.txDepth -= 1;
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+        this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+        throw error;
+      }
+    }
     this.db.exec("BEGIN");
+    this.txDepth = 1;
     try {
       const result = fn();
+      this.txDepth = 0;
       this.db.exec("COMMIT");
       return result;
     } catch (error) {
+      this.txDepth = 0;
       this.db.exec("ROLLBACK");
       throw error;
     }
@@ -434,6 +468,28 @@ export class TripStore implements TripWriter {
     });
   }
 
+  /**
+   * Atomically flushes pending coordinates and updates/finishes a stage in one
+   * SQLite WAL transaction, halving microSD write amplification on Pi 5.
+   */
+  flushStageSnapshot(
+    stageId: number,
+    patch: StagePatch,
+    coordinates: readonly StoredCoordinate[],
+    finish: boolean,
+  ): void {
+    this.transaction(() => {
+      if (coordinates.length > 0) {
+        this.insertCoordinates(stageId, coordinates);
+      }
+      this.writeStage(stageId, patch);
+      if (finish) {
+        const tripId = this.tripIdOf(stageId);
+        if (tripId !== null) this.recomputeTrip(tripId);
+      }
+    });
+  }
+
   private writeStage(stageId: number, patch: StagePatch): void {
     this.db
       .prepare(
@@ -536,23 +592,129 @@ export class TripStore implements TripWriter {
 
   appendCoordinates(stageId: number, points: readonly StoredCoordinate[]): void {
     if (points.length === 0) return;
+    this.transaction(() => {
+      this.insertCoordinates(stageId, points);
+    });
+  }
+
+  private insertCoordinates(stageId: number, points: readonly StoredCoordinate[]): void {
     const statement = this.db.prepare(
       `INSERT INTO trip_coordinates
          (stage_id, timestamp, lat, lon, speed_kmh, instant_consumption_l_per_100km)
        VALUES (?, ?, ?, ?, ?, ?)`,
     );
-    this.transaction(() => {
-      for (const point of points) {
-        statement.run(
-          stageId,
-          point.timestamp,
-          point.lat,
-          point.lon,
-          point.speedKmh,
-          point.consumptionLPer100km,
-        );
+    for (const point of points) {
+      statement.run(
+        stageId,
+        point.timestamp,
+        point.lat,
+        point.lon,
+        point.speedKmh,
+        point.consumptionLPer100km,
+      );
+    }
+  }
+
+  /**
+   * Lightweight read of recent trips that have recorded trajectories, along
+   * with their stage bounds and coordinates. Touches zero fuel/cost tables so
+   * background tile planning stays O(routes) instead of recomputing costLedger.
+   */
+  listRecentTripRoutes(limit: number): RecentTripRouteRow[] {
+    if (!Number.isFinite(limit) || limit <= 0) return [];
+    const cappedLimit = Math.floor(limit);
+    const idRows = asRows<{ trip_id: number }>(
+      this.db
+        .prepare(
+          `SELECT t.id AS trip_id
+           FROM trips t
+           WHERE EXISTS (
+             SELECT 1
+             FROM trip_stages s
+             JOIN trip_coordinates c ON c.stage_id = s.id
+             WHERE s.trip_id = t.id
+           )
+           ORDER BY t.start_time DESC
+           LIMIT ?`,
+        )
+        .all(cappedLimit),
+    );
+    if (idRows.length === 0) return [];
+
+    const tripIds = idRows.map((r) => r.trip_id);
+    const stagesByTrip = new Map<
+      number,
+      Array<{ id: number; startTime: number; endTime: number | null }>
+    >();
+    const coordsByTrip = new Map<
+      number,
+      Array<{ timestamp: number; lat: number; lon: number; speedKmh: number | null }>
+    >();
+    for (const id of tripIds) {
+      stagesByTrip.set(id, []);
+      coordsByTrip.set(id, []);
+    }
+
+    const CHUNK_SIZE = 500;
+    for (let offset = 0; offset < tripIds.length; offset += CHUNK_SIZE) {
+      const chunk = tripIds.slice(offset, offset + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(", ");
+
+      const stageRows = asRows<{
+        id: number;
+        trip_id: number;
+        start_time: number;
+        end_time: number | null;
+      }>(
+        this.db
+          .prepare(
+            `SELECT id, trip_id, start_time, end_time
+             FROM trip_stages
+             WHERE trip_id IN (${placeholders})
+             ORDER BY stage_number ASC`,
+          )
+          .all(...chunk),
+      );
+      for (const row of stageRows) {
+        stagesByTrip.get(row.trip_id)?.push({
+          id: row.id,
+          startTime: row.start_time,
+          endTime: row.end_time,
+        });
       }
-    });
+
+      const coordRows = asRows<{
+        trip_id: number;
+        timestamp: number;
+        lat: number;
+        lon: number;
+        speed_kmh: number | null;
+      }>(
+        this.db
+          .prepare(
+            `SELECT s.trip_id, c.timestamp, c.lat, c.lon, c.speed_kmh
+             FROM trip_coordinates c
+             JOIN trip_stages s ON s.id = c.stage_id
+             WHERE s.trip_id IN (${placeholders})
+             ORDER BY c.timestamp ASC`,
+          )
+          .all(...chunk),
+      );
+      for (const row of coordRows) {
+        coordsByTrip.get(row.trip_id)?.push({
+          timestamp: row.timestamp,
+          lat: row.lat,
+          lon: row.lon,
+          speedKmh: row.speed_kmh,
+        });
+      }
+    }
+
+    return tripIds.map((tripId) => ({
+      tripId,
+      stages: stagesByTrip.get(tripId) ?? [],
+      coordinates: coordsByTrip.get(tripId) ?? [],
+    }));
   }
 
   listCoordinates(tripId: number): StoredCoordinate[] {

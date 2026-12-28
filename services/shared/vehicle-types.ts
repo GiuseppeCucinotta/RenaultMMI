@@ -106,6 +106,28 @@ export interface VehicleState {
 }
 
 /**
+ * Optional live GNSS state fanned out by `vehicle-service` when `gpsd` is attached.
+ *
+ * Carries both the GNSS receiver's UTC `timestamp` and `receivedAt` (local wall-clock
+ * epoch ms when `vehicle-service` received the fix) so downstream consumers like
+ * `trip-service` can align fixes onto the local timeline without clock-skew drops.
+ */
+export interface VehicleGpsState {
+  connected: boolean;
+  devicePresent: boolean;
+  /** `0` = unknown, `1` = no fix, `2` = 2D fix, `3` = 3D fix. */
+  fixMode: 0 | 1 | 2 | 3;
+  lat: number | null;
+  lon: number | null;
+  speedKmh: number | null;
+  headingDeg: number | null;
+  /** GNSS UTC epoch ms of the last valid fix, or `null` before first fix. */
+  timestamp: number | null;
+  /** Local wall-clock epoch ms when `vehicle-service` received the fix, or `null`. */
+  receivedAt: number | null;
+}
+
+/**
  * Full service state exposed by `vehicle-service` (`GET /api/state` and SSE `/api/events`).
  * Carries both the UI-ready `vehicle` snapshot and the bus-level fields needed by `trip-service`
  * and system consumers.
@@ -124,6 +146,8 @@ export interface VehicleServiceState {
   fuelCounterRaw: number | null;
   /** Cumulative litres integrated from `FUEL_CONSUMPTION_CNT` since service start. */
   fuelBurnedLiters: number;
+  /** Live GNSS state when `vehicle-service` has a `gpsd` adapter attached. */
+  gps?: VehicleGpsState | null;
 }
 
 /* -------------------------------------------------------------------------- */

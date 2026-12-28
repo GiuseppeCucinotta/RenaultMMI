@@ -13,8 +13,12 @@ export function callPillVariant(calls: BluetoothCalls): PillVariant | null {
   return null;
 }
 
-export function shouldShowCallPill(view: NavId, calls: BluetoothCalls): boolean {
-  return callPillVariant(calls) !== null && view !== "phone";
+export function shouldShowCallPill(
+  view: NavId,
+  calls: BluetoothCalls,
+  overlayActive = false,
+): boolean {
+  return callPillVariant(calls) !== null && (view !== "phone" || overlayActive);
 }
 
 /** Ring locally only while the phone is not sending its own ringtone in-band. */

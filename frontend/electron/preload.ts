@@ -1,5 +1,6 @@
 import { ipcRenderer, contextBridge } from "electron";
 import type { SystemInfo } from "@shared/system-info";
+import type { PowerEvent, PowerLifecycleState } from "../src/lib/power/lifecycle";
 import type {
   BrightnessResult,
   GitApplyResult,
@@ -100,6 +101,16 @@ contextBridge.exposeInMainWorld("entertainmentAudio", {
     ipcRenderer.invoke("entertainment:set-interrupted", { active }) as Promise<EntertainmentVolumeState>,
   setDucking: (active: boolean, attenuationPct?: number): Promise<EntertainmentVolumeState> =>
     ipcRenderer.invoke("entertainment:set-ducking", { active, attenuationPct }) as Promise<EntertainmentVolumeState>,
+  setDuckingSource: (
+    source: string,
+    active: boolean,
+    attenuationPct?: number,
+  ): Promise<EntertainmentVolumeState> =>
+    ipcRenderer.invoke("entertainment:set-ducking-source", {
+      source,
+      active,
+      attenuationPct,
+    }) as Promise<EntertainmentVolumeState>,
   stepVolume: (delta: number): Promise<EntertainmentVolumeState> =>
     ipcRenderer.invoke("entertainment:step-volume", { delta }) as Promise<EntertainmentVolumeState>,
   onStateChanged: (callback: (state: EntertainmentVolumeState) => void): (() => void) => {
@@ -107,6 +118,24 @@ contextBridge.exposeInMainWorld("entertainmentAudio", {
     ipcRenderer.on("entertainment:state-changed", listener);
     return () => ipcRenderer.removeListener("entertainment:state-changed", listener);
   },
+});
+
+contextBridge.exposeInMainWorld("power", {
+  getState: (): Promise<PowerLifecycleState> =>
+    ipcRenderer.invoke("power:get-state") as Promise<PowerLifecycleState>,
+  dispatch: (event: PowerEvent): Promise<PowerLifecycleState> =>
+    ipcRenderer.invoke("power:dispatch", event) as Promise<PowerLifecycleState>,
+  onStateChanged: (callback: (state: PowerLifecycleState) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, state: unknown) =>
+      callback(state as PowerLifecycleState);
+    ipcRenderer.on("power:state-changed", listener);
+    return () => ipcRenderer.removeListener("power:state-changed", listener);
+  },
+});
+
+contextBridge.exposeInMainWorld("parking", {
+  getCameraUrl: (): Promise<string | null> =>
+    ipcRenderer.invoke("parking:get-camera-url") as Promise<string | null>,
 });
 
 const systemAPI: SystemAPI = {

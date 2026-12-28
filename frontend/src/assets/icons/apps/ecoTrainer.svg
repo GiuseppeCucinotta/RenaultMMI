@@ -1,0 +1,36 @@
+<svg width="80" height="80" viewBox="0 0 80 80" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Outer eco-gauge arc -->
+  <path
+    d="M17.5 58.5C12.2 52.5 9.5 44.5 10.5 36C12 22.8 22.8 12.2 36 10.8C46.5 9.7 56.2 14.3 62 22"
+    stroke="#F59E0B"
+    stroke-width="3.2"
+    stroke-linecap="round"
+  />
+  <path
+    d="M65.8 31.5C68 41.2 65.2 51.6 58.5 58.5"
+    stroke="#34D399"
+    stroke-width="3.2"
+    stroke-linecap="round"
+  />
+  <!-- Stylized leaf in center -->
+  <path
+    d="M25 54C25 38 35.5 26 53 25C52 42.5 41.5 53 25 54Z"
+    stroke="#F59E0B"
+    stroke-width="3"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M25 54L43 36"
+    stroke="#34D399"
+    stroke-width="2.6"
+    stroke-linecap="round"
+  />
+  <!-- Superscript 2 badge -->
+  <path
+    d="M61.5 16.5C61.5 14.4 63.1 13 65.3 13C67.4 13 68.8 14.3 68.8 16.1C68.8 17.6 67.8 18.7 65.9 20.1L61.6 23.2H69.2"
+    stroke="#34D399"
+    stroke-width="2.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

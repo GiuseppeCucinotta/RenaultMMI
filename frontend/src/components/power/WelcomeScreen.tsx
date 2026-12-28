@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { motion } from "framer-motion";
 import { Fuel } from "lucide-react";
 
@@ -13,7 +14,7 @@ import {
 } from "@/lib/power/timeline";
 
 interface WelcomeScreenProps {
-  driverName: string;
+  driverName?: string;
   odometerKm: number | null;
   fuelLevelRaw: number | null;
   tankCapacityLiters: number;
@@ -21,8 +22,26 @@ interface WelcomeScreenProps {
   onDismiss: () => void;
 }
 
-const EASE_AUTOMOTIVE = [0.16, 1, 0.3, 1] as const;
-const EASE_LIGHTS = [0.22, 1, 0.36, 1] as const;
+const EASE_AUTOMOTIVE: [number, number, number, number] = [0.16, 1, 0.3, 1];
+const EASE_LIGHTS: [number, number, number, number] = [0.22, 1, 0.36, 1];
+
+/** Retains decoded HTMLImageElement refs so the Pi 5 GPU avoids a decode hitch at `carApproachDelayMs`. */
+let preloadedBootImages: HTMLImageElement[] | null = null;
+
+function preloadBootImages(): void {
+  if (typeof Image === "undefined" || preloadedBootImages) return;
+  preloadedBootImages = [modusFrontOff, modusFrontOn, renaultLogo].map((src) => {
+    const img = new Image();
+    img.decoding = "async";
+    img.src = src;
+    if (typeof img.decode === "function") {
+      void img.decode().catch(() => {});
+    }
+    return img;
+  });
+}
+
+preloadBootImages();
 
 /**
  * MBUX-inspired wake sequence rendered over the persistent black power backdrop:
@@ -33,7 +52,7 @@ const EASE_LIGHTS = [0.22, 1, 0.36, 1] as const;
  *  4. Headlights ignite smoothly and hold until the engine starts or the display is tapped.
  */
 export function WelcomeScreen({
-  driverName,
+  driverName = "",
   odometerKm,
   fuelLevelRaw,
   tankCapacityLiters,
@@ -42,6 +61,10 @@ export function WelcomeScreen({
 }: WelcomeScreenProps) {
   const { locale, t } = useI18n();
   const timeline = getWelcomeTimeline(reducedMotion);
+
+  useEffect(() => {
+    preloadBootImages();
+  }, []);
 
   const trimmedName = driverName.trim();
   const greeting = trimmedName
@@ -62,12 +85,21 @@ export function WelcomeScreen({
   const lightsDurationS = timeline.lightsOnDurationMs / 1000;
   const exitDurationS = timeline.exitDurationMs / 1000;
 
-  // Standalone SVG diamond fades in during Step 1, holds while alone, then hands off
-  // seamlessly to the photographic chrome badge once the Modus front has emerged.
-  const logoHandoffEndS = carDelayS + carDurationS * 0.72;
-  const logoSpanS = Math.max(0.1, logoHandoffEndS - logoDelayS);
-  const tLogoIn = Math.min(0.9, logoFadeS / logoSpanS);
-  const tLogoHoldEnd = Math.min(0.95, Math.max(tLogoIn, (carDelayS - logoDelayS) / logoSpanS));
+  // Keep the standalone SVG diamond scale mathematically locked to `modusFrontOff`
+  // (`0.88 -> 1.0` over `[carDelayS, carDelayS + carDurationS]` with `EASE_AUTOMOTIVE`)
+  // so there is zero double-badge ghosting, and hold full logo opacity until the car
+  // photo has risen underneath before linearly fading the SVG out.
+  const logoTotalS = Math.max(0.1, carDelayS + carDurationS - logoDelayS);
+  const tLogoInEnd = Math.min(0.85, logoFadeS / logoTotalS);
+  const tCarStart = Math.min(0.9, Math.max(tLogoInEnd, (carDelayS - logoDelayS) / logoTotalS));
+  const tHandoffFadeStart = Math.min(
+    0.94,
+    Math.max(tCarStart, (carDelayS + carDurationS * 0.25 - logoDelayS) / logoTotalS),
+  );
+  const tHandoffFadeEnd = Math.min(
+    0.99,
+    Math.max(tHandoffFadeStart + 0.02, (carDelayS + carDurationS * 0.78 - logoDelayS) / logoTotalS),
+  );
 
   return (
     <motion.div
@@ -86,6 +118,8 @@ export function WelcomeScreen({
           src={modusFrontOff}
           alt=""
           aria-hidden="true"
+          decoding="async"
+          loading="eager"
           initial={{
             opacity: 0,
             scale: reducedMotion ? 1 : 0.88,
@@ -108,6 +142,8 @@ export function WelcomeScreen({
           src={modusFrontOn}
           alt=""
           aria-hidden="true"
+          decoding="async"
+          loading="eager"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{
@@ -144,24 +180,35 @@ export function WelcomeScreen({
           src={renaultLogo}
           alt=""
           aria-hidden="true"
+          decoding="async"
+          loading="eager"
           initial={{
             opacity: 0,
-            scale: reducedMotion ? 1 : 0.9,
+            scale: reducedMotion ? 1 : 0.84,
           }}
           animate={{
-            opacity: [0, 1, 1, 0],
-            scale: 1,
+            opacity: [0, 1, 1, 0, 0],
+            scale: reducedMotion ? 1 : [0.84, 0.88, 0.88, 1],
           }}
           transition={{
-            delay: logoDelayS,
-            duration: logoSpanS,
-            times: [0, tLogoIn, tLogoHoldEnd, 1],
-            ease: EASE_AUTOMOTIVE,
+            opacity: {
+              delay: logoDelayS,
+              duration: logoTotalS,
+              times: [0, tLogoInEnd, tHandoffFadeStart, tHandoffFadeEnd, 1],
+              ease: [EASE_AUTOMOTIVE, "linear", "linear", "linear"],
+            },
+            scale: {
+              delay: logoDelayS,
+              duration: logoTotalS,
+              times: [0, tLogoInEnd, tCarStart, 1],
+              ease: [EASE_AUTOMOTIVE, "linear", EASE_AUTOMOTIVE],
+            },
           }}
           style={{
             left: `${MODUS_BADGE_ANCHOR.centerXPercent}%`,
             top: `${MODUS_BADGE_ANCHOR.centerYPercent}%`,
             height: `${MODUS_BADGE_ANCHOR.heightPercent}%`,
+            transformOrigin: "center center",
           }}
           className="pointer-events-none absolute w-auto -translate-x-1/2 -translate-y-1/2 drop-shadow-[0_0_24px_rgba(255,255,255,0.28)]"
         />
