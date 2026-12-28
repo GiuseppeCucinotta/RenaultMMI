@@ -84,8 +84,19 @@ interface DraftStage {
   tankLiters: number;
   tankLevel: number | null;
   pendingCoordinates: StoredCoordinate[];
+  /** Timestamp of the most recent GPS fix accepted by this stage (in the GPS stream's own clock). */
+  lastLocationTimestamp: number | null;
+  /** Timestamp of the most recent coordinate aligned onto the stage's timeline. */
+  lastAlignedLocationTimestamp: number | null;
   /** Set while the engine is off inside one continuous stage. */
   parkedAt: number | null;
+}
+
+export interface StageLifecycleListener {
+  onStagePersisted?(stageId: number, tripId: number, timestamp: number): void;
+  onStageFlushed?(stageId: number, tripId: number, timestamp: number): void;
+  onStageClosed?(stageId: number, timestamp: number): void;
+  onStageDiscarded?(stageId: number): void;
 }
 
 export interface TripEngineOptions {
@@ -99,6 +110,10 @@ export interface TripEngineOptions {
   /** How often the open stage's live totals are written to SQLite. */
   flushIntervalMs?: number;
   onChange?: ChangeListener;
+  /** Called only when persisted trip/stage lifecycle changes (stage closed, trip finalized, recovery). */
+  onTripMutated?: ChangeListener;
+  /** Optional observer notified on stage persistence, flush, close and discard (e.g. EcoTracker). */
+  stageLifecycle?: StageLifecycleListener;
 }
 
 export interface IngestStatus {
@@ -130,6 +145,8 @@ export class TripEngine {
   private readonly unsubscribePrefs: () => void;
 
   private changeListener: ChangeListener | undefined;
+  private tripMutatedListener: ChangeListener | undefined;
+  private stageLifecycle: StageLifecycleListener | undefined;
   private prefs: TripPreferences;
   private stage: DraftStage | null = null;
   private lastSample: VehicleSample | null = null;
@@ -146,6 +163,8 @@ export class TripEngine {
     this.refuelDeltaLiters = options.refuelDeltaLiters;
     this.flushIntervalMs = options.flushIntervalMs ?? 1000;
     this.changeListener = options.onChange;
+    this.tripMutatedListener = options.onTripMutated;
+    this.stageLifecycle = options.stageLifecycle;
     this.currency = options.currency ?? DEFAULT_PREFERENCES.currency;
     this.prefs = options.preferences.get();
     this.unsubscribePrefs = options.preferences.subscribe((prefs) => {
@@ -155,6 +174,19 @@ export class TripEngine {
 
   setChangeListener(listener: ChangeListener | undefined): void {
     this.changeListener = listener;
+  }
+
+  setTripMutatedListener(listener: ChangeListener | undefined): void {
+    this.tripMutatedListener = listener;
+  }
+
+  /** Returns the currently active stage/trip ids (`null` until persisted). */
+  activeStageContext(): { stageId: number | null; tripId: number | null } {
+    if (!this.stage) return { stageId: null, tripId: null };
+    return {
+      stageId: this.stage.id > 0 ? this.stage.id : null,
+      tripId: this.stage.tripId > 0 ? this.stage.tripId : null,
+    };
   }
 
   dispose(): void {
@@ -182,7 +214,10 @@ export class TripEngine {
         `recovered trip ${trip.id} left active by an unclean shutdown (closed at ${new Date(endTime).toISOString()})`,
       );
     }
-    if (openTrips.length > 0) this.emitChange();
+    if (openTrips.length > 0) {
+      this.emitChange();
+      this.emitTripMutated();
+    }
   }
 
   /* ------------------------------ ingestion ------------------------------ */
@@ -224,11 +259,38 @@ export class TripEngine {
 
     const stage = this.stage;
     if (!stage) return;
-    // Same rule as `accumulate`: a fix from the past must not extend the route
-    // of a stage that has already moved past it.
-    if (sample.timestamp < stage.lastTimestamp) return;
 
-    const point = this.collector.push(sample, this.instantConsumption());
+    // Enforce monotonicity ONLY against the GPS stream's own clock, never
+    // against `stage.lastTimestamp` (which comes from the vehicle/OS clock):
+    // on a Raspberry Pi 5 without RTC/NTP sync, an OS clock running 1–10 s
+    // ahead of GNSS UTC would otherwise drop 100% of GPS fixes.
+    if (stage.lastLocationTimestamp !== null && sample.timestamp < stage.lastLocationTimestamp) {
+      return;
+    }
+    stage.lastLocationTimestamp = sample.timestamp;
+
+    // Align stored coordinate timestamps onto the open stage's timeline so
+    // RouteMap / TilePrefetcher stage-range filtering (`startTime <= ts <= endTime`)
+    // never drops fixes when the Pi OS clock and GNSS UTC differ.
+    let alignedTimestamp =
+      Math.abs(sample.timestamp - stage.lastTimestamp) > 2_000 ||
+      sample.timestamp < stage.startTime
+        ? stage.lastTimestamp
+        : sample.timestamp;
+    if (
+      stage.lastAlignedLocationTimestamp !== null &&
+      alignedTimestamp < stage.lastAlignedLocationTimestamp
+    ) {
+      alignedTimestamp = stage.lastTimestamp;
+    }
+    stage.lastAlignedLocationTimestamp = alignedTimestamp;
+
+    const alignedSample: LocationSample =
+      alignedTimestamp === sample.timestamp
+        ? sample
+        : { ...sample, timestamp: alignedTimestamp };
+
+    const point = this.collector.push(alignedSample, this.instantConsumption());
     if (stage.startLat === null) {
       stage.startLat = sample.lat;
       stage.startLon = sample.lon;
@@ -381,6 +443,8 @@ export class TripEngine {
       tankLiters: 0,
       tankLevel: sample.fuelLevelLiters,
       pendingCoordinates: [],
+      lastLocationTimestamp: null,
+      lastAlignedLocationTimestamp: null,
       parkedAt: null,
     };
 
@@ -510,6 +574,7 @@ export class TripEngine {
     if (!stage || stage.id === 0) return;
     this.lastFlushAt = timestamp;
     this.writeStage(stage, timestamp, "active");
+    this.stageLifecycle?.onStageFlushed?.(stage.id, stage.tripId, timestamp);
   }
 
   /** Closes the current stage, discarding it when it was never a real drive. */
@@ -527,15 +592,18 @@ export class TripEngine {
       // past the epsilon) is removed so history stays clean.
       this.logger.log(`discarding stage ${stage.id}: no movement`);
       if (stage.id !== 0) this.writer.deleteStage(stage.id);
+      this.stageLifecycle?.onStageDiscarded?.(stage.id);
       this.emitChange();
       return;
     }
 
     this.writeStage(stage, endTime, "completed");
+    this.stageLifecycle?.onStageClosed?.(stage.id, endTime);
     this.logger.log(
       `stage ${stage.id} completed: ${round(stage.distanceKm, 2)} km, ${round(this.litersBurned(stage), 2)} l`,
     );
     this.emitChange();
+    this.emitTripMutated();
   }
 
   /**
@@ -553,6 +621,7 @@ export class TripEngine {
     stage.id = this.writer.openStage(stage.tripId, stage.startTime, stage.startOdometerKm);
     stage.baselineOdometerKm = sample.odometerKm;
     stage.lastOdometerKm = sample.odometerKm;
+    this.stageLifecycle?.onStagePersisted?.(stage.id, stage.tripId, sample.timestamp);
     this.logger.log(`trip ${stage.tripId} started (stage ${stage.id})`);
   }
 
@@ -562,8 +631,12 @@ export class TripEngine {
     if (!stage) return;
     this.stage = null;
     this.collector.reset();
-    if (stage.id === 0) return;
+    if (stage.id === 0) {
+      this.stageLifecycle?.onStageDiscarded?.(0);
+      return;
+    }
     this.writer.deleteStage(stage.id);
+    this.stageLifecycle?.onStageDiscarded?.(stage.id);
   }
 
   private writeStage(
@@ -576,11 +649,6 @@ export class TripEngine {
     if (stage.id === 0) return;
 
     const liters = this.litersBurned(stage);
-    if (stage.pendingCoordinates.length > 0) {
-      this.writer.appendCoordinates(stage.id, stage.pendingCoordinates);
-      stage.pendingCoordinates = [];
-    }
-
     const consumption: Consumption = consumptionFrom(liters, stage.distanceKm);
     const patch: StagePatch = {
       startTime: stage.startTime,
@@ -602,13 +670,24 @@ export class TripEngine {
       status,
     };
 
-    if (status === "completed") this.writer.finishStage(stage.id, patch);
-    else this.writer.updateStage(stage.id, patch);
+    const pending = stage.pendingCoordinates;
+    if (this.writer.flushStageSnapshot) {
+      this.writer.flushStageSnapshot(stage.id, patch, pending, status === "completed");
+      stage.pendingCoordinates = [];
+    } else {
+      if (pending.length > 0) {
+        this.writer.appendCoordinates(stage.id, pending);
+        stage.pendingCoordinates = [];
+      }
+      if (status === "completed") this.writer.finishStage(stage.id, patch);
+      else this.writer.updateStage(stage.id, patch);
+    }
   }
 
   private finalizeTrip(tripId: number, endTime: number): void {
     this.writer.finishTrip(tripId, endTime, this.lastSample?.odometerKm ?? null);
     this.logger.log(`trip ${tripId} completed`);
+    this.emitTripMutated();
   }
 
   /** Closes whatever is open, for shutdown and for a forced end. */
@@ -656,6 +735,10 @@ export class TripEngine {
   private parkedAt: number | null = null;
   private emitChange(): void {
     this.changeListener?.();
+  }
+
+  private emitTripMutated(): void {
+    this.tripMutatedListener?.();
   }
 }
 

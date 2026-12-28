@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CarFront,
   Columns2,
   Contrast,
+  FlipHorizontal2,
   GitFork,
   Home,
   Radar,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 
 import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -29,8 +31,10 @@ export interface ParkingRailProps {
   onToggleLayout: () => void;
   brightnessPct: number;
   contrastPct: number;
+  mirrored?: boolean;
   onBrightnessChange: (value: number) => void;
   onContrastChange: (value: number) => void;
+  onToggleMirrored?: () => void;
   onResetCameraTuning: () => void;
   onClose: () => void;
 }
@@ -38,6 +42,7 @@ export interface ParkingRailProps {
 interface RailButtonProps {
   label: string;
   active?: boolean;
+  disabled?: boolean;
   accent?: "amber" | "red";
   onClick: () => void;
   children: React.ReactNode;
@@ -46,6 +51,7 @@ interface RailButtonProps {
 function RailButton({
   label,
   active = false,
+  disabled = false,
   accent = "amber",
   onClick,
   children,
@@ -53,6 +59,7 @@ function RailButton({
   return (
     <button
       type="button"
+      disabled={disabled}
       aria-label={label}
       aria-pressed={active}
       title={label}
@@ -60,6 +67,7 @@ function RailButton({
       className={cn(
         "relative flex h-14 w-16 items-center justify-center rounded-2xl border transition-all duration-150",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/80 active:scale-95",
+        "disabled:pointer-events-none disabled:opacity-35",
         active
           ? accent === "red"
             ? "border-red-500/50 bg-red-500/15 text-red-300"
@@ -97,15 +105,23 @@ export function ParkingRail({
   onToggleLayout,
   brightnessPct,
   contrastPct,
+  mirrored = true,
   onBrightnessChange,
   onContrastChange,
+  onToggleMirrored,
   onResetCameraTuning,
   onClose,
 }: ParkingRailProps) {
   const { t } = useI18n();
   const [tuningOpen, setTuningOpen] = useState(false);
 
-  const tuningModified = brightnessPct !== 100 || contrastPct !== 100;
+  // Close the camera tuning popover automatically when switching to sensors-only view.
+  useEffect(() => {
+    if (layout === "sensors") setTuningOpen(false);
+  }, [layout]);
+
+  const tuningModified = brightnessPct !== 100 || contrastPct !== 100 || !mirrored;
+  const cameraVisible = layout === "split";
 
   return (
     <aside className="relative z-30 flex h-full w-[86px] shrink-0 flex-col items-center justify-between border-r border-white/10 bg-[#09090B]/92 py-4 backdrop-blur-md">
@@ -151,7 +167,8 @@ export function ParkingRail({
 
         <RailButton
           label={t("parking.rail.cameraTuning")}
-          active={tuningOpen || tuningModified}
+          disabled={!cameraVisible}
+          active={cameraVisible && (tuningOpen || tuningModified)}
           onClick={() => setTuningOpen((open) => !open)}
         >
           <div className="flex items-center gap-0.5">
@@ -169,8 +186,8 @@ export function ParkingRail({
         </RailButton>
       </div>
 
-      {/* Floating camera brightness/contrast popover */}
-      {tuningOpen && (
+      {/* Floating camera brightness/contrast/mirror popover */}
+      {cameraVisible && tuningOpen && (
         <div
           role="dialog"
           aria-label={t("parking.rail.cameraTuning")}
@@ -227,6 +244,20 @@ export function ParkingRail({
                 aria-label={t("parking.tuning.contrast")}
               />
             </div>
+
+            {onToggleMirrored && (
+              <div className="flex items-center justify-between border-t border-white/10 pt-3 text-xs text-warm-100/80">
+                <span className="flex items-center gap-1.5 font-mono">
+                  <FlipHorizontal2 className="size-3.5 text-warm-400" />
+                  <span aria-hidden="true">L ⇄ R</span>
+                </span>
+                <Switch
+                  checked={mirrored}
+                  onClick={onToggleMirrored}
+                  aria-label={`${t("parking.camera.label")} L ⇄ R`}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}

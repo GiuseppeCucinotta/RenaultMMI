@@ -13,6 +13,10 @@ export const EARTH_CIRCUMFERENCE_M = 40_075_016.68557849;
 export const DEFAULT_MIN_TILE_ZOOM = 3;
 export const DEFAULT_MAX_TILE_ZOOM = 16;
 export const DEFAULT_SINGLE_POINT_ZOOM = 15;
+/** Safety cap for {@link tilesForRadius} to prevent OOM on bogus radii/zooms. */
+export const DEFAULT_MAX_RADIUS_TILES = 10_000;
+
+const TILE_SUBDOMAINS = ["a", "b", "c"] as const;
 
 export interface GeoCoord {
   lat: number;
@@ -62,7 +66,7 @@ export interface WebMercatorPlan {
   tiles: MapTilePlacement[];
   /** Integer XYZ zoom level used for the tiles. */
   zoom: number;
-  /** Continuous fit zoom level before ceiling to `zoom`. */
+  /** Continuous fit zoom level before rounding to `zoom`. */
   exactZoom: number;
   centerLat: number;
   centerLon: number;
@@ -71,7 +75,7 @@ export interface WebMercatorPlan {
 export interface WebMercatorPlanOptions {
   /**
    * Subset of points to fit the viewport to (e.g. an active stage on a
-   * multi-leg trip). All `points` are still projected into the resulting frame.
+   * multi-leg trip). All valid `points` are still projected into the resulting frame.
    */
   fitPoints?: readonly GeoCoord[];
   minZoom?: number;
@@ -85,6 +89,10 @@ function clamp(value: number, min: number, max: number): number {
 
 function roundTenth(value: number): number {
   return Math.round(value * 10) / 10;
+}
+
+function isValidGeoCoord(point: GeoCoord): boolean {
+  return Number.isFinite(point.lat) && Number.isFinite(point.lon);
 }
 
 /** Projects `(lat, lon)` to unit Web Mercator `[0, 1] × [0, 1]`. */
@@ -114,21 +122,34 @@ export function latLonToWorldPx(lat: number, lon: number, zoom: number): MapPoin
  * Computes a Web Mercator viewport fit, projected SVG route coordinates, and
  * the exact list of XYZ map tiles covering `viewport`.
  *
- * Returns `null` when `points` is empty.
+ * Filters out non-finite (`NaN`/`Infinity`) coordinates before computing bounds
+ * and returns `null` when fewer than 2 valid points remain (or when the viewport
+ * dimensions are invalid).
  */
 export function planWebMercatorRoute(
   points: readonly GeoCoord[],
   viewport: MapViewportBox,
   options: WebMercatorPlanOptions = {},
 ): WebMercatorPlan | null {
-  if (points.length === 0) return null;
+  if (
+    !Number.isFinite(viewport.width) ||
+    !Number.isFinite(viewport.height) ||
+    viewport.width <= 0 ||
+    viewport.height <= 0
+  ) {
+    return null;
+  }
+
+  const validPoints = points.filter(isValidGeoCoord);
+  if (validPoints.length < 2) return null;
 
   const minZoom = options.minZoom ?? DEFAULT_MIN_TILE_ZOOM;
   const maxZoom = options.maxZoom ?? DEFAULT_MAX_TILE_ZOOM;
   const defaultZoom = options.defaultZoom ?? DEFAULT_SINGLE_POINT_ZOOM;
 
+  const validFitPoints = options.fitPoints?.filter(isValidGeoCoord);
   const fitSource =
-    options.fitPoints && options.fitPoints.length > 0 ? options.fitPoints : points;
+    validFitPoints && validFitPoints.length > 0 ? validFitPoints : validPoints;
 
   let minU = Number.POSITIVE_INFINITY;
   let maxU = Number.NEGATIVE_INFINITY;
@@ -143,8 +164,9 @@ export function planWebMercatorRoute(
     if (v > maxV) maxV = v;
   }
 
-  const innerWidth = Math.max(1, viewport.width - viewport.padding * 2);
-  const innerHeight = Math.max(1, viewport.height - viewport.padding * 2);
+  const padding = Number.isFinite(viewport.padding) ? Math.max(0, viewport.padding) : 0;
+  const innerWidth = Math.max(1, viewport.width - padding * 2);
+  const innerHeight = Math.max(1, viewport.height - padding * 2);
   const spanU = Math.max(0, maxU - minU);
   const spanV = Math.max(0, maxV - minV);
 
@@ -160,14 +182,15 @@ export function planWebMercatorRoute(
       : clamp(defaultZoom, minZoom, maxZoom);
   }
 
-  const tileZoom = clamp(Math.ceil(exactZoom), minZoom, maxZoom);
+  // Round rather than ceil so we avoid 4x tile explosions and tiny downscaled street labels.
+  const tileZoom = clamp(Math.round(exactZoom), minZoom, maxZoom);
   const centerU = (minU + maxU) / 2;
   const centerV = (minV + maxV) / 2;
   const worldScale = TILE_SIZE * Math.pow(2, exactZoom);
   const halfW = viewport.width / 2;
   const halfH = viewport.height / 2;
 
-  const projectedPoints: MapPoint2D[] = points.map((point) => {
+  const projectedPoints: MapPoint2D[] = validPoints.map((point) => {
     const { u, v } = latLonToUnitMercator(point.lat, point.lon);
     return {
       x: roundTenth(halfW + (u - centerU) * worldScale),
@@ -231,7 +254,8 @@ export function planWebMercatorRoute(
 
 /**
  * Generates deduplicated XYZ tile coordinates covering a square radius around
- * `(centerLat, centerLon)` across the given zoom levels.
+ * `(centerLat, centerLon)` across the given zoom levels, capped at `maxTiles`
+ * (default 10 000) to protect memory against huge radii at high zoom levels.
  *
  * Used by the home-area pre-warmer and the `map:prefetch` CLI.
  */
@@ -240,14 +264,26 @@ export function tilesForRadius(
   centerLon: number,
   radiusKm: number,
   zooms: readonly number[],
+  maxTiles = DEFAULT_MAX_RADIUS_TILES,
 ): TileCoord[] {
-  if (!Number.isFinite(centerLat) || !Number.isFinite(centerLon) || !Number.isFinite(radiusKm) || radiusKm <= 0) {
+  if (
+    !Number.isFinite(centerLat) ||
+    !Number.isFinite(centerLon) ||
+    !Number.isFinite(radiusKm) ||
+    radiusKm <= 0 ||
+    !Number.isFinite(maxTiles) ||
+    maxTiles <= 0
+  ) {
     return [];
   }
 
+  const limit = Math.floor(maxTiles);
   const clampedLat = clamp(centerLat, -MAX_MERCATOR_LAT, MAX_MERCATOR_LAT);
   const dLat = radiusKm / 111.32;
-  const dLon = radiusKm / (111.32 * Math.max(0.1, Math.cos((clampedLat * Math.PI) / 180)));
+  const dLon = Math.min(
+    180,
+    radiusKm / (111.32 * Math.max(0.1, Math.cos((clampedLat * Math.PI) / 180))),
+  );
 
   const northLat = clamp(clampedLat + dLat, -MAX_MERCATOR_LAT, MAX_MERCATOR_LAT);
   const southLat = clamp(clampedLat - dLat, -MAX_MERCATOR_LAT, MAX_MERCATOR_LAT);
@@ -261,6 +297,7 @@ export function tilesForRadius(
   const result: TileCoord[] = [];
 
   for (const rawZoom of zooms) {
+    if (result.length >= limit) break;
     const z = Math.round(rawZoom);
     if (!Number.isInteger(z) || z < 0 || z > 18) continue;
     const n = Math.pow(2, z);
@@ -270,7 +307,9 @@ export function tilesForRadius(
     const maxTy = Math.min(n - 1, Math.floor(se.v * n));
 
     for (let ty = minTy; ty <= maxTy; ty += 1) {
+      if (result.length >= limit) break;
       for (let tx = minTx; tx <= maxTx; tx += 1) {
+        if (result.length >= limit) break;
         const x = ((tx % n) + n) % n;
         const key = `${z}/${x}/${ty}`;
         if (seen.has(key)) continue;
@@ -283,9 +322,15 @@ export function tilesForRadius(
   return result;
 }
 
-/** Substitutes `{z}`, `{x}`, `{y}` placeholders in a tile URL template. */
+/**
+ * Substitutes `{s}`, `{z}`, `{x}`, `{y}` placeholders in a tile URL template.
+ * `{s}` deterministically selects from `["a", "b", "c"]` based on `(x + y) % 3`.
+ */
 export function buildTileUrl(template: string, tile: TileCoord): string {
+  const idx = (((tile.x + tile.y) % TILE_SUBDOMAINS.length) + TILE_SUBDOMAINS.length) % TILE_SUBDOMAINS.length;
+  const subdomain = TILE_SUBDOMAINS[idx];
   return template
+    .replace(/\{s\}/g, subdomain)
     .replace(/\{z\}/g, String(tile.z))
     .replace(/\{x\}/g, String(tile.x))
     .replace(/\{y\}/g, String(tile.y));

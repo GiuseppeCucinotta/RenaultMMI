@@ -157,7 +157,14 @@ export function VehiclePanel() {
     if (!driving) return;
     setParkingSim(false);
     const started = performance.now();
-    const tick = () => apply(driveAt(getVehicle(), (performance.now() - started) / 1000));
+    const tick = () => {
+      const next = driveAt(getVehicle(), (performance.now() - started) / 1000);
+      apply({
+        ...next,
+        reverseGear: false,
+        parkingSensors: null,
+      });
+    };
     tick();
     const timer = window.setInterval(tick, 250);
     return () => window.clearInterval(timer);

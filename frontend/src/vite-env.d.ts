@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 import type { SystemInfo } from "@shared/system-info";
+import type { PowerAPI } from "@/lib/power/lifecycle";
 import type { SystemAPI } from "@/types/system-api";
 
 declare global {
@@ -61,8 +62,17 @@ declare global {
     setActiveSource: (sourceId: string) => Promise<EntertainmentVolumeState>;
     setInterrupted: (active: boolean) => Promise<EntertainmentVolumeState>;
     setDucking: (active: boolean, attenuationPct?: number) => Promise<EntertainmentVolumeState>;
+    setDuckingSource?: (
+      source: string,
+      active: boolean,
+      attenuationPct?: number,
+    ) => Promise<EntertainmentVolumeState>;
     stepVolume: (delta: number) => Promise<EntertainmentVolumeState>;
     onStateChanged: (callback: (state: EntertainmentVolumeState) => void) => () => void;
+  }
+
+  interface ParkingApi {
+    getCameraUrl: () => Promise<string | null>;
   }
 
   interface Window {
@@ -74,6 +84,8 @@ declare global {
     trip?: TripApi;
     vehicle?: VehicleApi;
     entertainmentAudio?: EntertainmentAudioApi;
+    power?: PowerAPI;
+    parking?: ParkingApi;
     systemAPI?: SystemAPI;
   }
 }

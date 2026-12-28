@@ -1,4 +1,8 @@
 import {
+  DEFAULT_GPSD_PORT,
+  DEFAULT_GPSD_SAMPLE_INTERVAL_MS,
+} from "../shared/gpsd.js";
+import {
   DEFAULT_CAN_UDP_PORT,
   DEFAULT_VEHICLE_SERVICE_PORT,
 } from "../shared/vehicle-types.js";
@@ -21,6 +25,12 @@ export interface VehicleConfig {
   fuelWindowMs: number;
   /** Decay held ABS speed to 0 after this many ms without a valid speed (`VEHICLE_SPEED_STALE_MS`). Default: `2000`. */
   speedStaleMs: number;
+  /** Optional `gpsd` host (`VEHICLE_GPSD_HOST`) for live GNSS fan-out over SSE. */
+  gpsdHost?: string;
+  /** `gpsd` TCP port (`VEHICLE_GPSD_PORT`). Default: `2947`. */
+  gpsdPort?: number;
+  /** Minimum interval in ms between accepted `gpsd` fixes (`VEHICLE_GPSD_SAMPLE_INTERVAL_MS`). Default: `500`. */
+  gpsdSampleIntervalMs?: number;
 }
 
 function portNumber(raw: string | undefined, fallback: number): number {
@@ -42,6 +52,7 @@ function nonNegativeNumber(raw: string | undefined, fallback: number): number {
 }
 
 export function resolveConfig(env: NodeJS.ProcessEnv = process.env): VehicleConfig {
+  const gpsdHost = env.VEHICLE_GPSD_HOST?.trim() || undefined;
   return {
     port: portNumber(env.VEHICLE_PORT, DEFAULT_VEHICLE_SERVICE_PORT),
     udpPort: portNumber(env.VEHICLE_UDP_PORT, DEFAULT_CAN_UDP_PORT),
@@ -50,5 +61,11 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): VehicleConf
     connectionTimeoutMs: positiveNumber(env.VEHICLE_CONNECTION_TIMEOUT_MS, 3000),
     fuelWindowMs: positiveNumber(env.VEHICLE_FUEL_WINDOW_MS, 1500),
     speedStaleMs: positiveNumber(env.VEHICLE_SPEED_STALE_MS, 2000),
+    ...(gpsdHost ? { gpsdHost } : {}),
+    gpsdPort: portNumber(env.VEHICLE_GPSD_PORT, DEFAULT_GPSD_PORT),
+    gpsdSampleIntervalMs: nonNegativeNumber(
+      env.VEHICLE_GPSD_SAMPLE_INTERVAL_MS,
+      DEFAULT_GPSD_SAMPLE_INTERVAL_MS,
+    ),
   };
 }

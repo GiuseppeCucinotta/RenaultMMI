@@ -5,6 +5,8 @@
  * free of Node-only imports (`node:*`) so the renderer bundle stays clean.
  */
 
+import type { EcoGrade, TripEcoSseState } from "./eco-types.js";
+
 /* -------------------------------------------------------------------------- */
 /* Preferences                                                                */
 /* -------------------------------------------------------------------------- */
@@ -189,6 +191,10 @@ export interface TripListItem extends TripRecord {
   avgConsumptionKmPerL: number | null;
   /** True when the trip has a stored trajectory to draw. */
   hasRoute: boolean;
+  /** Overall EcoTrainer² score for the trip (0..100), if eco telemetry was captured. */
+  ecoScore?: number | null;
+  /** EcoTrainer² grade matching `ecoScore`. */
+  ecoGrade?: EcoGrade | null;
 }
 
 export interface TripStats {
@@ -285,10 +291,36 @@ export interface TripIngestStatus {
   pendingRefuels: number;
 }
 
+export interface TripLiveTotals {
+  tripId: number;
+  stageId: number;
+  startTime: number;
+  distanceKm: number;
+  liters: number;
+  movingSeconds: number;
+}
+
 /** `/api/status` response shape. */
 export interface TripStatusReport extends TripIngestStatus {
   tripCount: number;
   preferences: TripPreferences;
+  live?: TripLiveTotals | null;
+}
+
+/** `GET /api/trips/current-summary` response shape. */
+export interface CurrentTripSummaryResponse {
+  summary: {
+    tripId: number | null;
+    distanceKm: number;
+    liters: number;
+    avgSpeedKmh: number | null;
+    avgConsumptionLPer100km: number | null;
+    avgConsumptionKmPerL: number | null;
+    isLive: boolean;
+    ecoScore?: number | null;
+    ecoGrade?: EcoGrade | null;
+    cutoffDistanceKm?: number | null;
+  } | null;
 }
 
 /**
@@ -310,4 +342,9 @@ export interface TripState {
    * it again when `revision` moves (any change to an item, or a new odometer reading).
    */
   maintenance: { revision: number; overdue: number; soon: number; odometerKm: number | null };
+  /**
+   * EcoTrainer² at a glance: live score / cut-off indicator plus a revision counter
+   * that bumps when eco session or trip data changes.
+   */
+  eco?: TripEcoSseState;
 }

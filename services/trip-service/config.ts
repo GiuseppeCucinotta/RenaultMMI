@@ -1,5 +1,4 @@
-import path from "node:path";
-import os from "node:os";
+import { defaultTileCacheDir, defaultTripDbPath } from "../shared/paths.js";
 
 /**
  * Process configuration, resolved once at boot.
@@ -56,7 +55,7 @@ export interface TripConfig {
   tilePrefetchEnabled?: boolean;
   /** Interval between background prefetch sweeps (`TRIP_TILE_PREFETCH_INTERVAL_MS`, default 15 min). */
   tilePrefetchIntervalMs?: number;
-  /** Radius in km around Home Geofence to pre-warm at zoom 10–14 (`TRIP_TILE_PREFETCH_HOME_RADIUS_KM`, default 15). */
+  /** Radius in km around Home Geofence to pre-warm at zoom 10–14 (`TRIP_TILE_PREFETCH_HOME_RADIUS_KM`, default 10). */
   tilePrefetchHomeRadiusKm?: number;
 }
 
@@ -79,14 +78,6 @@ function optionalNumber(raw: string | undefined): number | null {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-function defaultDatabasePath(): string {
-  return path.join(os.homedir(), ".config", "renault-mmi", "trips.db");
-}
-
-function defaultTileCacheDir(): string {
-  return path.join(os.homedir(), ".config", "renault-mmi", "tile-cache");
-}
-
 export function resolveConfig(env: NodeJS.ProcessEnv = process.env): TripConfig {
   const simulate = env.TRIP_DEV_SIMULATE === "1";
   const vehicleBaseUrl = env.VEHICLE_BASE_URL?.trim() || undefined;
@@ -105,14 +96,17 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): TripConfig 
   const tileCacheMaxMb = positiveNumber(env.TRIP_TILE_CACHE_MAX_MB, DEFAULT_TILE_CACHE_MAX_MB);
   const tileCacheTtlDays = positiveNumber(env.TRIP_TILE_CACHE_TTL_DAYS, DEFAULT_TILE_CACHE_TTL_DAYS);
   const rawPrefetch = env.TRIP_TILE_PREFETCH;
+  // Comply with OpenStreetMap Tile Usage Policy: never auto-prefetch against
+  // public `tile.openstreetmap.org` unless explicitly opted in via `TRIP_TILE_PREFETCH=1`.
+  const isDefaultPublicOsm = tileUpstreamUrl === DEFAULT_TILE_UPSTREAM_URL;
   const tilePrefetchEnabled =
     rawPrefetch === undefined
-      ? tileUpstreamUrl !== null
+      ? tileUpstreamUrl !== null && !isDefaultPublicOsm
       : rawPrefetch !== "0" && rawPrefetch !== "false";
 
   return {
     port: Number(env.TRIP_PORT ?? 4500),
-    dbPath: env.TRIP_DB_PATH?.trim() || defaultDatabasePath(),
+    dbPath: env.TRIP_DB_PATH?.trim() || defaultTripDbPath(env),
     simulate,
     // Independent of `simulate` on purpose: the simulation endpoints should be
     // mounted whenever a developer asks for them, even if no drive is running
@@ -123,12 +117,12 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): TripConfig 
     movementEpsilonKmh: positiveNumber(env.TRIP_MOVEMENT_EPSILON_KMH, 2),
     maxOdometerJumpKm: positiveNumber(env.TRIP_MAX_ODOMETER_JUMP_KM, 500),
     refuelDeltaLiters: positiveNumber(env.TRIP_REFUEL_DELTA_L, 2),
-    flushIntervalMs: positiveNumber(env.TRIP_FLUSH_INTERVAL_MS, 1000),
+    flushIntervalMs: positiveNumber(env.TRIP_FLUSH_INTERVAL_MS, 5000),
     ...(vehicleBaseUrl ? { vehicleBaseUrl } : {}),
     ...(gpsdHost ? { gpsdHost } : {}),
     gpsdPort,
     gpsdSampleIntervalMs,
-    tileCacheDir: env.TRIP_TILE_CACHE_DIR?.trim() || defaultTileCacheDir(),
+    tileCacheDir: env.TRIP_TILE_CACHE_DIR?.trim() || defaultTileCacheDir(env),
     tileUpstreamUrl,
     tileCacheMaxBytes: Math.round(tileCacheMaxMb * 1024 * 1024),
     tileCacheTtlMs: Math.round(tileCacheTtlDays * 86_400_000),

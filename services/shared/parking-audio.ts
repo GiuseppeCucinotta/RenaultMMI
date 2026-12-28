@@ -59,6 +59,15 @@ export function isParkingSoundId(value: unknown): value is ParkingSoundId {
 }
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  if (
+    typeof value === "boolean" ||
+    value === null ||
+    value === undefined ||
+    (typeof value !== "number" && typeof value !== "string") ||
+    (typeof value === "string" && value.trim() === "")
+  ) {
+    return fallback;
+  }
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.round(Math.min(max, Math.max(min, num)));

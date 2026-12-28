@@ -11,7 +11,7 @@ import {
   buildTopDownGuidelines,
   pointsToSvgPath,
 } from "@/lib/parking/trajectory";
-import type { SensorBand, SensorId } from "@/lib/wireframe/manifest";
+import type { PartId, SensorBand, SensorId } from "@/lib/wireframe/manifest";
 import type { QualityTier } from "@/lib/wireframe/quality";
 import type { RenderStyle } from "@/lib/wireframe/style";
 import { cn } from "@/lib/utils";
@@ -25,6 +25,7 @@ export interface ParkingTopDownPaneProps {
   showGuidelines: boolean;
   renderStyle: RenderStyle;
   quality: QualityTier;
+  reducedMotion?: boolean;
   expanded?: boolean;
 }
 
@@ -59,6 +60,8 @@ const EMPTY_SENSORS: Record<SensorId, SensorBand | null> = {
   sensor_rear_4: null,
 };
 
+const EMPTY_PROBLEMS: readonly PartId[] = [];
+
 const TOP_SVG_SIZE = 480;
 /** Ground-plane scale matching `WireframeCar` 30° vertical FOV at `y = 12.5 m`. */
 const TOP_PX_PER_METER = TOP_SVG_SIZE / (2 * 12.5 * Math.tan((15 * Math.PI) / 180));
@@ -92,10 +95,12 @@ export function ParkingTopDownPane({
   showGuidelines,
   renderStyle,
   quality,
+  reducedMotion,
   expanded = false,
 }: ParkingTopDownPaneProps) {
   const { t } = useI18n();
-  const reducedMotion = Boolean(useReducedMotion());
+  const osReducedMotion = Boolean(useReducedMotion());
+  const effectiveReducedMotion = reducedMotion ?? osReducedMotion;
 
   const stageTarget = reverseGear ? PARKING_TOP_REVERSE_TARGET : PARKING_TOP_FORWARD_TARGET;
 
@@ -113,6 +118,15 @@ export function ParkingTopDownPane({
     [reverseGear, steeringAngleDeg],
   );
 
+  const leftTrackPath = useMemo(
+    () => pointsToSvgPath(topGuidelines.leftTrack),
+    [topGuidelines.leftTrack],
+  );
+  const rightTrackPath = useMemo(
+    () => pointsToSvgPath(topGuidelines.rightTrack),
+    [topGuidelines.rightTrack],
+  );
+
   const corridorPath = useMemo(() => {
     if (topGuidelines.leftTrack.length === 0 || topGuidelines.rightTrack.length === 0) return "";
     const rightRev = topGuidelines.rightTrack
@@ -120,8 +134,8 @@ export function ParkingTopDownPane({
       .reverse()
       .map((p) => `L${p.x} ${p.y}`)
       .join(" ");
-    return `${pointsToSvgPath(topGuidelines.leftTrack)} ${rightRev} Z`;
-  }, [topGuidelines]);
+    return `${leftTrackPath} ${rightRev} Z`;
+  }, [leftTrackPath, topGuidelines.leftTrack.length, topGuidelines.rightTrack]);
 
   const arrowPath = useMemo(() => tipArrowPath(topGuidelines.centerLine, 11), [topGuidelines]);
 
@@ -158,43 +172,49 @@ export function ParkingTopDownPane({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: reducedMotion ? 0.08 : 0.28 }}
+            transition={{ duration: effectiveReducedMotion ? 0.08 : 0.28 }}
             viewBox={`0 0 ${TOP_SVG_SIZE} ${TOP_SVG_SIZE}`}
             preserveAspectRatio="xMidYMid meet"
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible"
           >
-            <defs>
-              <filter id="pdc-top-glow" x="-30%" y="-30%" width="160%" height="160%">
-                <feGaussianBlur stdDeviation="2.5" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-            </defs>
-
             {/* Translucent swept corridor */}
             <path d={corridorPath} fill={pathColor} fillOpacity="0.09" />
 
-            {/* Outer left & right predicted wheel tracks */}
+            {/* Outer left & right predicted wheel tracks (double-stroke glow, zero SVG blur) */}
             <path
-              d={pointsToSvgPath(topGuidelines.leftTrack)}
+              d={leftTrackPath}
               fill="none"
               stroke={pathColor}
-              strokeWidth="3.5"
+              strokeWidth="9"
+              strokeOpacity="0.22"
               strokeLinecap="round"
               strokeLinejoin="round"
-              filter="url(#pdc-top-glow)"
             />
             <path
-              d={pointsToSvgPath(topGuidelines.rightTrack)}
+              d={leftTrackPath}
               fill="none"
               stroke={pathColor}
               strokeWidth="3.5"
               strokeLinecap="round"
               strokeLinejoin="round"
-              filter="url(#pdc-top-glow)"
+            />
+            <path
+              d={rightTrackPath}
+              fill="none"
+              stroke={pathColor}
+              strokeWidth="9"
+              strokeOpacity="0.22"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d={rightTrackPath}
+              fill="none"
+              stroke={pathColor}
+              strokeWidth="3.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
             />
 
             {/* Centre direction spine + chevron arrowhead */}
@@ -224,7 +244,7 @@ export function ParkingTopDownPane({
           target={stageTarget}
           scene={scene}
           sensors={showZones ? sensors.bands : EMPTY_SENSORS}
-          problems={[]}
+          problems={EMPTY_PROBLEMS}
           renderStyle={renderStyle}
           quality={quality}
           label={t("parking.topDown.label")}

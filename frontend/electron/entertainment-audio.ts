@@ -42,13 +42,15 @@ export function createHttpPlaybackPort(request: PlaybackRequest): PlaybackPort {
   }
 }
 
-interface VolumeBackend {
+export interface VolumeBackend {
   apply(percent: number): Promise<void>
 }
 
 const VOLUME_MIN = 0
 const VOLUME_MAX = 30
 const VOLUME_DEFAULT = 25
+const DEFAULT_DUCKING_ATTENUATION_PCT = 70
+const VOLUME_REQUEST_TIMEOUT_MS = 1500
 
 export interface StartupVolumePolicy {
   mode: 'remember' | 'limit'
@@ -102,14 +104,21 @@ class ServiceVolumeBackend implements VolumeBackend {
   }
 
   async apply(percent: number): Promise<void> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), VOLUME_REQUEST_TIMEOUT_MS)
+    timer.unref?.()
     try {
-      await fetch(`${this.baseUrl}/api/volume`, {
+      const response = await fetch(`${this.baseUrl}/api/volume`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ volume: percent }),
+        signal: controller.signal,
       })
+      await response.arrayBuffer().catch(() => undefined)
     } catch (error) {
       console.error(`[entertainment] failed to set ${this.label} volume:`, error instanceof Error ? error.message : error)
+    } finally {
+      clearTimeout(timer)
     }
   }
 }
@@ -143,8 +152,9 @@ export class EntertainmentVolumeController extends EventEmitter {
   private readonly playback?: PlaybackPort
   private readonly stepCallVolume?: (delta: number) => Promise<void>
   private interrupted = false
-  private ducked = false
-  private duckingAttenuationPct = 70
+  private standby = false
+  private standbySuspendedSourceId: string | null = null
+  private readonly duckingSources = new Map<string, number>()
   private resumeSourceId: string | null = null
 
   constructor(options: {
@@ -155,6 +165,7 @@ export class EntertainmentVolumeController extends EventEmitter {
     setSourceSuspended: (sourceId: string, suspended: boolean) => Promise<void>
     playback?: PlaybackPort
     stepCallVolume?: (delta: number) => Promise<void>
+    sourceBackends?: Record<string, VolumeBackend>
   }) {
     super()
     this.playback = options.playback
@@ -169,6 +180,7 @@ export class EntertainmentVolumeController extends EventEmitter {
     this.sourceBackends = {
       jukebox: new ServiceVolumeBackend('jukebox', options.jukeboxPort),
       bluetooth: new ServiceVolumeBackend('bluetooth', options.bluetoothPort),
+      ...options.sourceBackends,
     }
   }
 
@@ -273,33 +285,128 @@ export class EntertainmentVolumeController extends EventEmitter {
     return this.interrupted
   }
 
-  isDucked(): boolean {
-    return this.ducked
+  isStandby(): boolean {
+    return this.standby
   }
 
-  getDuckingAttenuationPct(): number {
-    return this.duckingAttenuationPct
+  isDucked(): boolean {
+    return this.duckingSources.size > 0
   }
 
   /**
-   * Temporarily attenuates the active entertainment source (e.g. during a
-   * parking maneuver) by `attenuationPct` (`0 … 100 %`, default `70 %`)
-   * without changing the user-facing volume or touching system/master volume.
-   * Idempotent for identical `(active, attenuationPct)` pairs.
+   * Effective attenuation percentage across all active ducking sources
+   * (`0` when no ducking source is active, otherwise the maximum requested
+   * attenuation).
+   */
+  getDuckingAttenuationPct(): number {
+    let max = 0
+    for (const pct of this.duckingSources.values()) {
+      if (pct > max) max = pct
+    }
+    return max
+  }
+
+  /**
+   * Registers or clears a named audio-ducking requester (e.g. `"parking"`,
+   * `"navigation"`, `"default"`). Multiple concurrent requesters stack via
+   * maximum attenuation so releasing one never un-ducks another. Never
+   * changes the user-facing volume or system/master volume.
+   */
+  setDuckingSource(
+    source: string,
+    active: boolean,
+    attenuationPct?: number,
+  ): Promise<EntertainmentVolumeState> {
+    const key = source.trim() || 'default'
+    return this.enqueue(async () => {
+      const prevEffective = this.getDuckingAttenuationPct()
+      if (active) {
+        const existing = this.duckingSources.get(key)
+        const nextPct =
+          attenuationPct !== undefined && Number.isFinite(attenuationPct)
+            ? Math.max(0, Math.min(100, Math.round(attenuationPct)))
+            : (existing ?? DEFAULT_DUCKING_ATTENUATION_PCT)
+        if (existing === nextPct) {
+          return this.getState()
+        }
+        this.duckingSources.set(key, nextPct)
+      } else {
+        if (!this.duckingSources.has(key)) {
+          return this.getState()
+        }
+        this.duckingSources.delete(key)
+      }
+
+      const nextEffective = this.getDuckingAttenuationPct()
+      if (nextEffective !== prevEffective && !this.interrupted && !this.standby) {
+        await this.applyVolume()
+      }
+      return this.getState()
+    })
+  }
+
+  /**
+   * Backwards-compatible wrapper over {@link setDuckingSource} using the
+   * `"default"` source key.
    */
   setDucking(active: boolean, attenuationPct?: number): Promise<EntertainmentVolumeState> {
+    return this.setDuckingSource('default', active, attenuationPct)
+  }
+
+  /**
+   * Suspends entertainment audio when the head unit enters power standby and
+   * re-wakes the active source (without auto-starting playback) when exiting
+   * standby. Never disturbs an active HFP call or voice assistant session
+   * (`this.interrupted === true`). Idempotent.
+   */
+  setStandby(active: boolean): Promise<EntertainmentVolumeState> {
     return this.enqueue(async () => {
-      const nextAttenuation =
-        attenuationPct !== undefined && Number.isFinite(attenuationPct)
-          ? Math.max(0, Math.min(100, Math.round(attenuationPct)))
-          : this.duckingAttenuationPct
-      if (active === this.ducked && nextAttenuation === this.duckingAttenuationPct) {
-        return this.getState()
-      }
-      this.ducked = active
-      this.duckingAttenuationPct = nextAttenuation
-      if (!this.interrupted) {
-        await this.applyVolume()
+      if (active === this.standby) return this.getState()
+      this.standby = active
+
+      if (active) {
+        if (this.interrupted) {
+          return this.getState()
+        }
+        const sourceId = this.activeSourceId
+        const playback = this.playback
+        if (playback && sourceId !== 'bluetooth') {
+          try {
+            if (await playback.isPlaying(sourceId)) {
+              await playback.send(sourceId, 'pause')
+            }
+          } catch (error) {
+            console.error(
+              `[entertainment] failed to pause ${sourceId} for standby:`,
+              error instanceof Error ? error.message : error,
+            )
+          }
+        }
+        try {
+          await this.setSourceSuspended(sourceId, true)
+          this.standbySuspendedSourceId = sourceId
+        } catch (error) {
+          console.error(
+            `[entertainment] failed to suspend ${sourceId} for standby:`,
+            error instanceof Error ? error.message : error,
+          )
+        }
+      } else {
+        const suspendedSource = this.standbySuspendedSourceId
+        this.standbySuspendedSourceId = null
+        if (!this.interrupted) {
+          if (suspendedSource !== null) {
+            try {
+              await this.setSourceSuspended(this.activeSourceId, false)
+            } catch (error) {
+              console.error(
+                `[entertainment] failed to wake ${this.activeSourceId} from standby:`,
+                error instanceof Error ? error.message : error,
+              )
+            }
+          }
+          await this.applyVolume()
+        }
       }
       return this.getState()
     })
@@ -332,15 +439,27 @@ export class EntertainmentVolumeController extends EventEmitter {
       } else {
         const resume = this.resumeSourceId
         this.resumeSourceId = null
-        if (playback && resume && resume === this.activeSourceId) {
+        // Always reconcile volume BEFORE resuming playback:
+        // - If ducking cleared during the call, full volume is restored first.
+        // - If ducking is still active, attenuated volume is applied before
+        //   audio begins (preventing a loud spike).
+        await this.applyVolume()
+        if (this.standby) {
+          try {
+            await this.setSourceSuspended(this.activeSourceId, true)
+            this.standbySuspendedSourceId = this.activeSourceId
+          } catch (error) {
+            console.error(
+              `[entertainment] failed to suspend ${this.activeSourceId} after call in standby:`,
+              error instanceof Error ? error.message : error,
+            )
+          }
+        } else if (playback && resume && resume === this.activeSourceId) {
           try {
             await playback.send(resume, 'play')
           } catch (error) {
             console.error(`[entertainment] failed to resume ${resume}:`, error instanceof Error ? error.message : error)
           }
-        }
-        if (this.ducked) {
-          await this.applyVolume()
         }
       }
       return this.getState()
@@ -358,7 +477,10 @@ export class EntertainmentVolumeController extends EventEmitter {
         }
         return this.getState()
       }
-      return this.setVolume(this.volume + delta)
+      this.volume = clampEntertainmentVolume(this.volume + delta)
+      this.emit('state', this.getState())
+      await this.applyVolume()
+      return this.getState()
     })
   }
 
@@ -371,9 +493,12 @@ export class EntertainmentVolumeController extends EventEmitter {
   private async applyVolume(): Promise<void> {
     const backend = this.sourceBackends[this.activeSourceId] ?? this.defaultBackend
     const basePercent = percentFromEntertainment(this.volume)
-    const retainRatio = (100 - this.duckingAttenuationPct) / 100
+    const effectiveAttenuation = this.getDuckingAttenuationPct()
+    const retainRatio = (100 - effectiveAttenuation) / 100
     const effectivePercent =
-      this.ducked && !this.interrupted ? Math.round(basePercent * retainRatio) : basePercent
+      effectiveAttenuation > 0 && !this.interrupted
+        ? Math.round(basePercent * retainRatio)
+        : basePercent
     try {
       await backend.apply(effectivePercent)
     } catch (error) {

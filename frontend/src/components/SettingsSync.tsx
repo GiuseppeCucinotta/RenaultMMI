@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { Z_DIMMER } from "@/constants/layers";
 import { useSettingsContext } from "@/context/settings";
 import { useVehicleSelector } from "@/hooks/useVehicle";
 import { useI18n, type Locale } from "@/i18n";
@@ -157,7 +158,7 @@ export function SettingsSync() {
     <div
       aria-hidden="true"
       data-testid="software-dimmer-overlay"
-      className="pointer-events-none fixed inset-0 z-50 bg-black transition-opacity duration-300"
+      className={`pointer-events-none fixed inset-0 ${Z_DIMMER} bg-black transition-opacity duration-300`}
       style={{ opacity: overlayOpacity }}
     />
   );

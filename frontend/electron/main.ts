@@ -1,8 +1,15 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, session } from 'electron'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import {
+  defaultEntertainmentStorePath,
+  defaultTileCacheDir,
+  defaultTripDbPath,
+} from '@shared/paths'
+import { parsePowerEvent, type PowerLifecycleState } from '../src/lib/power/lifecycle'
+import { setDisplayPower } from './backlight'
 import { watchDevArtifacts } from './dev-watch'
 import {
   createHttpPlaybackPort,
@@ -10,8 +17,12 @@ import {
   resolveStartupVolume,
   type EntertainmentVolumeState,
 } from './entertainment-audio'
+import { DEFAULT_GOODBYE_TIMEOUT_MS, PowerManager } from './power-manager'
 import { ServiceSupervisor, type ServiceSpec } from './service-supervisor'
 import { applyServiceLifecycle, registerSystemIpc, type ServicePortsMap } from './system-api'
+
+// Automotive head unit: allow Web Audio PDC beeps and chimes without waiting for a first touch.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -120,7 +131,7 @@ let quitting = false
 let shutdownComplete = false
 
 function entertainmentStorePath(): string {
-  return path.join(app.getPath('userData'), 'entertainment.json')
+  return defaultEntertainmentStorePath()
 }
 
 function readPersistedVolume(): number | null {
@@ -252,9 +263,15 @@ async function hydrateFromSettingsService(): Promise<void> {
   startupHydrated = true
 }
 
+function sendToWindow(target: BrowserWindow | null, channel: string, payload: unknown): void {
+  if (target && !target.isDestroyed()) {
+    target.webContents.send(channel, payload)
+  }
+}
+
 function broadcastEntertainmentState(state: EntertainmentVolumeState) {
-  win?.webContents.send('entertainment:state-changed', state)
-  debugWin?.webContents.send('entertainment:state-changed', state)
+  sendToWindow(win, 'entertainment:state-changed', state)
+  sendToWindow(debugWin, 'entertainment:state-changed', state)
 }
 entertainment.on('state', (state) => {
   broadcastEntertainmentState(state)
@@ -262,6 +279,25 @@ entertainment.on('state', (state) => {
     scheduleSaveEntertainmentVolume(state.volume)
   }
 })
+
+const power = new PowerManager({
+  bootMode: !isDev || process.env.VITE_BOOT_WELCOME === '1' ? 'welcome' : 'running',
+  goodbyeTimeoutMs: !isDev ? DEFAULT_GOODBYE_TIMEOUT_MS : 0,
+  onEnterStandby: async () => {
+    await setDisplayPower(false)
+    await entertainment.setStandby(true)
+  },
+  onExitStandby: async () => {
+    await setDisplayPower(true)
+    await entertainment.setStandby(false)
+  },
+})
+
+function broadcastPowerState(state: PowerLifecycleState): void {
+  sendToWindow(win, 'power:state-changed', state)
+  sendToWindow(debugWin, 'power:state-changed', state)
+}
+power.onStateChanged(broadcastPowerState)
 
 ipcMain.handle('entertainment:get-state', () => entertainment.getState())
 
@@ -327,6 +363,33 @@ ipcMain.handle(
   },
 )
 
+ipcMain.handle(
+  'entertainment:set-ducking-source',
+  (_event, payload: { source?: unknown; active?: unknown; attenuationPct?: unknown }) => {
+    const source = typeof payload?.source === 'string' && payload.source.trim().length > 0
+      ? payload.source.trim()
+      : 'default'
+    const pct =
+      typeof payload?.attenuationPct === 'number' && Number.isFinite(payload.attenuationPct)
+        ? payload.attenuationPct
+        : undefined
+    return entertainment.setDuckingSource(source, payload?.active === true, pct)
+  },
+)
+
+ipcMain.handle('power:get-state', () => power.getState())
+
+ipcMain.handle('power:dispatch', (_event, payload: unknown) => {
+  const parsed = parsePowerEvent(payload)
+  if (!parsed) return power.getState()
+  return power.dispatch(parsed)
+})
+
+ipcMain.handle('parking:get-camera-url', () => {
+  const runtimeUrl = process.env.REAR_CAMERA_URL?.trim() || process.env.VITE_REAR_CAMERA_URL?.trim()
+  return runtimeUrl && runtimeUrl.length > 0 ? runtimeUrl : null
+})
+
 ipcMain.handle('entertainment:step-volume', (_event, payload: { delta?: unknown }) => {
   const delta = Number(payload?.delta)
   if (!Number.isFinite(delta)) return entertainment.getState()
@@ -373,33 +436,42 @@ ipcMain.handle('vehicle:get-endpoint', () => ({
 }))
 
 ipcMain.on('debug-media-feed', (_event, feed: unknown) => {
-  win?.webContents.send('debug-media-feed', feed)
+  sendToWindow(win, 'debug-media-feed', feed)
 })
 
 ipcMain.on('debug-media-source', (_event, sourceId: unknown) => {
-  win?.webContents.send('debug-media-source', sourceId)
+  sendToWindow(win, 'debug-media-source', sourceId)
 })
 
 // The debug panel's simulated car, shown by the Car app in the main window.
 ipcMain.on('debug-vehicle', (_event, vehicle: unknown) => {
-  win?.webContents.send('debug-vehicle', vehicle)
+  sendToWindow(win, 'debug-vehicle', vehicle)
 })
 
 // The debug panel's simulated power / ignition lifecycle events.
 ipcMain.on('debug-power', (_event, payload: unknown) => {
-  win?.webContents.send('debug-power', payload)
+  const parsed = parsePowerEvent(payload)
+  if (parsed) {
+    void power.dispatch(parsed)
+  }
 })
 
 function buildServiceSpecs(): ServiceSpec[] {
   const settingsBaseUrl = `http://127.0.0.1:${SETTINGS_PORT}`
   const vehicleBaseUrl = `http://127.0.0.1:${VEHICLE_PORT}`
+  const explicitGpsdHost = process.env.VEHICLE_GPSD_HOST?.trim() || process.env.TRIP_GPSD_HOST?.trim()
+  const vehicleGpsdHost =
+    process.env.VEHICLE_GPSD_HOST !== undefined
+      ? process.env.VEHICLE_GPSD_HOST
+      : !isDev && process.env.TRIP_GPSD_HOST === undefined
+        ? '127.0.0.1'
+        : undefined
   const tripEnv: Record<string, string | undefined> = {
     TRIP_PORT,
     SETTINGS_BASE_URL: settingsBaseUrl,
     VEHICLE_BASE_URL: vehicleBaseUrl,
-    TRIP_DB_PATH: TRIP_DB_PATH || path.join(app.getPath('userData'), 'trips.db'),
-    TRIP_TILE_CACHE_DIR:
-      process.env.TRIP_TILE_CACHE_DIR || path.join(app.getPath('userData'), 'tile-cache'),
+    TRIP_DB_PATH: TRIP_DB_PATH || defaultTripDbPath(),
+    TRIP_TILE_CACHE_DIR: process.env.TRIP_TILE_CACHE_DIR || defaultTileCacheDir(),
     ...(process.env.TRIP_MAP_TILE_URL !== undefined
       ? { TRIP_MAP_TILE_URL: process.env.TRIP_MAP_TILE_URL }
       : {}),
@@ -408,12 +480,10 @@ function buildServiceSpecs(): ServiceSpec[] {
       : {}),
     ...(process.env.TRIP_GPSD_HOST !== undefined
       ? { TRIP_GPSD_HOST: process.env.TRIP_GPSD_HOST }
-      : !isDev
-        ? { TRIP_GPSD_HOST: '127.0.0.1' }
-        : {}),
+      : {}),
     ...(process.env.TRIP_GPSD_PORT ? { TRIP_GPSD_PORT: process.env.TRIP_GPSD_PORT } : {}),
   }
-  if (isDev && process.env.TRIP_DEV_SIMULATE === undefined) {
+  if (isDev && process.env.TRIP_DEV_SIMULATE === undefined && !explicitGpsdHost) {
     tripEnv.TRIP_DEV_SIMULATE = '1'
   }
 
@@ -439,6 +509,12 @@ function buildServiceSpecs(): ServiceSpec[] {
       env: {
         VEHICLE_PORT,
         VEHICLE_UDP_PORT,
+        ...(vehicleGpsdHost ? { VEHICLE_GPSD_HOST: vehicleGpsdHost } : {}),
+        ...(process.env.VEHICLE_GPSD_PORT
+          ? { VEHICLE_GPSD_PORT: process.env.VEHICLE_GPSD_PORT }
+          : process.env.TRIP_GPSD_PORT
+            ? { VEHICLE_GPSD_PORT: process.env.TRIP_GPSD_PORT }
+            : {}),
       },
     },
     // Stage 1: consumer services booted once settings and vehicle are listening.
@@ -645,6 +721,7 @@ function toggleDebugWindow() {
 async function shutdownAndExit(code = 0): Promise<void> {
   if (quitting) return
   quitting = true
+  power.dispose()
   stopDevWatch?.()
   stopDevWatch = null
   stopRawTelemetryRelay()
@@ -693,6 +770,14 @@ process.once('SIGINT', () => {
 
 if (gotSingleInstanceLock) {
   app.whenReady().then(async () => {
+    // Allow local USB/V4L2 rear camera capture without interactive browser permission prompts.
+    session.defaultSession.setPermissionCheckHandler((_webContents, permission) =>
+      permission === 'media',
+    )
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+      callback(permission === 'media')
+    })
+
     supervisor = createServiceSupervisor()
     createWindow()
     await supervisor.startAll()

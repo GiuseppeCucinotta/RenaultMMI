@@ -153,6 +153,12 @@ function launchOrRestartElectron(): Promise<void> {
   return run;
 }
 
+const SHARED_ALIAS = {
+  "@": path.resolve(ROOT, "./src"),
+  "@shared": path.resolve(ROOT, "../services/shared"),
+  "@services": path.resolve(ROOT, "../services"),
+};
+
 function buildMainProcesses() {
   // Preload entry, mirroring the `electronSimple` helper config so it keeps
   // producing `dist-electron/preload.mjs` with sandbox-compatible CJS output.
@@ -168,6 +174,7 @@ function buildMainProcesses() {
     },
     vite: mergeConfig(
       {
+        resolve: { alias: SHARED_ALIAS },
         build: {
           rollupOptions: {
             input: path.join(ROOT, "electron/preload.ts"),
@@ -187,6 +194,9 @@ function buildMainProcesses() {
 
   const main = {
     entry: "electron/main.ts",
+    vite: {
+      resolve: { alias: SHARED_ALIAS },
+    },
     onstart(): void {
       void launchOrRestartElectron();
     },
@@ -197,11 +207,7 @@ function buildMainProcesses() {
 
 export default defineConfig({
   resolve: {
-    alias: {
-      "@": path.resolve(ROOT, "./src"),
-      "@shared": path.resolve(ROOT, "../services/shared"),
-      "@services": path.resolve(ROOT, "../services"),
-    },
+    alias: SHARED_ALIAS,
   },
   plugins: [
     react(),

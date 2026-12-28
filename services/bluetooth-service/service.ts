@@ -82,6 +82,7 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
   private readonly devTelephony: boolean;
   private readonly settingsClient: HttpConnectivityPrefsClient | null;
   private unsubscribePrefs: (() => void) | null = null;
+  private pendingVolume: number | null = null;
 
   constructor(config: BluetoothConfig, options: BluetoothServiceOptions = {}) {
     const logger = options.logger ?? defaultLogger;
@@ -150,10 +151,19 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
   }
 
   protected async onResume(reason: ResumeReason): Promise<void> {
+    const pendingVolume = this.pendingVolume;
+    this.pendingVolume = null;
+    if (pendingVolume !== null && this.getState().devices.some((device) => device.connected)) {
+      await this.manager.setVolume(pendingVolume);
+    }
     // Only an explicit wake (the driver switched back to Bluetooth) replays
     // the music the suspend paused. A call or phonebook request reaching a
     // sleeping service must not start the phone's music under another source.
     await this.manager.resume({ replayPlayback: reason !== "request" });
+  }
+
+  protected shouldWakeOnRequest(route: string): boolean {
+    return route !== "volume";
   }
 
   protected isBusy(): boolean {
@@ -195,7 +205,17 @@ export class BluetoothService extends BaseMediaService<BluetoothState> {
 
   private async handleVolume(ctx: RouteContext): Promise<void> {
     requireMethod(ctx, "POST");
-    await this.manager.setVolume(requireNumber((await ctx.body()).volume, "volume"));
+    const volume = Math.max(
+      0,
+      Math.min(100, Math.round(requireNumber((await ctx.body()).volume, "volume"))),
+    );
+    if (this.suspended) {
+      this.pendingVolume = volume;
+      sendJson(ctx.res, 200, { ok: true, volume });
+      return;
+    }
+    this.pendingVolume = null;
+    await this.manager.setVolume(volume);
     sendJson(ctx.res, 200, this.getState());
   }
 

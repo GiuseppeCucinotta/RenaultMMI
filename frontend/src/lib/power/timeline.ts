@@ -2,7 +2,8 @@
  * Pure choreography timings and telemetry formatting for the Welcome & Goodbye sequences.
  */
 
-import { DEFAULT_TANK_LITERS, FUEL_LEVEL_RAW_FULL, fuelLevelPercent } from "@/lib/car/vehicle";
+import { DEFAULT_TANK_LITERS, FUEL_LEVEL_RAW_FULL } from "@/lib/car/vehicle";
+import type { EcoGrade } from "@/types/eco";
 import type { ConsumptionUnit } from "@/types/trip";
 
 export type PowerLocale = "en" | "it";
@@ -86,15 +87,22 @@ export function formatWelcomeFuel(
   tankCapacityLiters: number = DEFAULT_TANK_LITERS,
   rawFull: number = FUEL_LEVEL_RAW_FULL,
 ): WelcomeFuelReading {
-  const percent = fuelLevelPercent(fuelLevelRaw, rawFull);
-  if (percent === null) {
+  if (
+    fuelLevelRaw === null ||
+    !Number.isFinite(fuelLevelRaw) ||
+    fuelLevelRaw < 0 ||
+    !Number.isFinite(rawFull) ||
+    rawFull <= 0
+  ) {
     return { percent: null, liters: null, formatted: "--" };
   }
+  const ratio = Math.min(1, fuelLevelRaw / rawFull);
+  const percent = Math.round(ratio * 100);
   const capacity =
     Number.isFinite(tankCapacityLiters) && tankCapacityLiters > 0
       ? tankCapacityLiters
       : DEFAULT_TANK_LITERS;
-  const liters = Math.round((percent / 100) * capacity);
+  const liters = Math.round(ratio * capacity);
   return {
     percent,
     liters,
@@ -108,6 +116,8 @@ export interface GoodbyeTripInput {
   readonly avgSpeedKmh: number | null;
   readonly avgConsumptionLPer100km: number | null;
   readonly avgConsumptionKmPerL: number | null;
+  readonly ecoScore?: number | null;
+  readonly ecoGrade?: EcoGrade | null;
 }
 
 export interface GoodbyeTripMetrics {
@@ -115,6 +125,8 @@ export interface GoodbyeTripMetrics {
   readonly avgConsumption: string;
   readonly avgSpeed: string;
   readonly fuelLiters: string;
+  readonly ecoScore: string | null;
+  readonly ecoGrade: EcoGrade | null;
   readonly hasAnyMetric: boolean;
 }
 
@@ -138,6 +150,8 @@ export function formatGoodbyeMetrics(
       avgConsumption: "--",
       avgSpeed: "--",
       fuelLiters: "--",
+      ecoScore: null,
+      ecoGrade: null,
       hasAnyMetric: false,
     };
   }
@@ -183,8 +197,21 @@ export function formatGoodbyeMetrics(
   let fuelLiters = "--";
   if (input.liters !== null && Number.isFinite(input.liters) && input.liters > 0) {
     hasAnyMetric = true;
-    const decimals = input.liters >= 10 ? 1 : input.liters >= 1 ? 1 : 2;
+    const decimals = input.liters >= 1 ? 1 : 2;
     fuelLiters = `${formatNumber(input.liters, decimals, locale)} ${litersUnitLabel}`;
+  }
+
+  let ecoScore: string | null = null;
+  let ecoGrade: EcoGrade | null = null;
+  if (
+    typeof input.ecoScore === "number" &&
+    Number.isFinite(input.ecoScore) &&
+    input.ecoScore >= 0 &&
+    input.ecoScore <= 100
+  ) {
+    hasAnyMetric = true;
+    ecoScore = `${Math.round(input.ecoScore)}/100`;
+    ecoGrade = input.ecoGrade ?? null;
   }
 
   return {
@@ -192,6 +219,8 @@ export function formatGoodbyeMetrics(
     avgConsumption,
     avgSpeed,
     fuelLiters,
+    ecoScore,
+    ecoGrade,
     hasAnyMetric,
   };
 }

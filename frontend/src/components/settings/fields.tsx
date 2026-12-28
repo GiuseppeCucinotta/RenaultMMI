@@ -11,10 +11,19 @@
  * arrows adjust `slider`/`stepper` rows and move focus everywhere else.
  */
 
-import { useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, Minus, Pencil, Plus } from "lucide-react";
+import { ChevronRight, Keyboard, Minus, Pencil, Plus } from "lucide-react";
 
+import { Z_MODAL } from "@/constants/layers";
+import { usePowerLifecycle } from "@/hooks/usePowerLifecycle";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { Segmented } from "@/components/ui/segmented";
@@ -55,6 +64,7 @@ function FieldRow({
   control,
   controlClassName,
   onRowClick,
+  rowRef,
 }: {
   planned: PlannedField;
   label: string;
@@ -62,9 +72,11 @@ function FieldRow({
   control: ReactNode;
   controlClassName?: string;
   onRowClick?: () => void;
+  rowRef?: RefObject<HTMLDivElement>;
 }) {
   return (
     <div
+      ref={rowRef}
       data-settings-focusable
       data-settings-field={planned.field.id}
       data-settings-row-kind={planned.field.kind}
@@ -308,22 +320,65 @@ function SubpageControl({
   );
 }
 
+const DEFAULT_TEXT_MAX_LENGTH = 128;
+
 function TextControl({ planned, onChange }: FieldProps<TextField>) {
   const { t } = useI18n();
+  const { phase } = usePowerLifecycle();
   const { field, value, label, help, placeholder } = planned;
   const current = typeof value === "string" ? value : field.default;
+  const maxLength = field.maxLength ?? DEFAULT_TEXT_MAX_LENGTH;
   const disabled = field.readOnly === true;
   const [editing, setEditing] = useState(false);
+  const [keyboardVisible, setKeyboardVisible] = useState(true);
   const [draft, setDraft] = useState(current);
 
+  const rowRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const wasEditingRef = useRef(false);
+
+  // Auto-close the text editor if the vehicle leaves the `running` phase (Goodbye / Standby / Welcome).
+  useEffect(() => {
+    if (editing && phase !== "running") {
+      setEditing(false);
+    }
+  }, [editing, phase]);
+
+  // Focus the text input on open and restore focus to the trigger row on normal close.
+  useEffect(() => {
+    if (editing) {
+      wasEditingRef.current = true;
+      inputRef.current?.focus();
+      return;
+    }
+    if (wasEditingRef.current) {
+      wasEditingRef.current = false;
+      if (phase === "running") {
+        triggerRef.current?.focus({ preventScroll: true });
+      }
+      triggerRef.current = null;
+    }
+  }, [editing, phase]);
+
   const openEditor = () => {
-    if (disabled) return;
+    if (disabled || phase !== "running") return;
+    const active = document.activeElement;
+    triggerRef.current =
+      active instanceof HTMLElement && rowRef.current?.contains(active)
+        ? active
+        : rowRef.current;
     setDraft(current);
+    setKeyboardVisible(true);
     setEditing(true);
   };
 
-  const clampDraft = (next: string) =>
-    field.maxLength !== undefined ? next.slice(0, field.maxLength) : next;
+  const clampDraft = (next: string) => next.slice(0, maxLength);
+
+  const cancel = () => {
+    setEditing(false);
+  };
 
   const commit = () => {
     const normalized = clampDraft(draft).trim();
@@ -333,57 +388,134 @@ function TextControl({ planned, onChange }: FieldProps<TextField>) {
     }
   };
 
+  const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    event.stopPropagation();
+
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancel();
+      return;
+    }
+
+    if (event.key === "Enter") {
+      const active = document.activeElement;
+      const action =
+        active instanceof HTMLElement ? active.dataset.textEditorAction : undefined;
+      if (action === "cancel" || action === "toggle-keyboard") {
+        // Let native button activation handle Cancel and keyboard toggle buttons.
+        return;
+      }
+      event.preventDefault();
+      commit();
+      return;
+    }
+
+    if (event.key === "Tab" && dialogRef.current) {
+      const focusables = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(
+          'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (focusables.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !dialogRef.current.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !dialogRef.current.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  };
+
   const modal =
     editing && typeof document !== "undefined"
       ? createPortal(
           <div
+            ref={dialogRef}
             role="dialog"
             aria-modal="true"
             aria-label={label}
-            className="fixed inset-0 z-50 flex flex-col justify-between bg-black/90 px-12 py-6 backdrop-blur-md"
+            tabIndex={-1}
+            onKeyDown={handleDialogKeyDown}
+            className={cn(
+              "fixed inset-0 flex flex-col bg-black/90 px-12 py-6 backdrop-blur-md",
+              keyboardVisible ? "justify-between" : "justify-center",
+              Z_MODAL,
+            )}
             onClick={(event) => event.stopPropagation()}
           >
             <div className="mx-auto flex w-full max-w-4xl items-center gap-4">
               <div className="min-w-0 flex-1">
                 <p className="mb-1 text-xs uppercase tracking-[0.18em] text-warm-100/50">{label}</p>
                 <input
+                  ref={inputRef}
                   type="text"
                   value={draft}
-                  maxLength={field.maxLength}
+                  maxLength={maxLength}
                   placeholder={placeholder}
                   autoFocus
-                  onChange={(event) => setDraft(clampDraft(event.target.value))}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") commit();
-                    if (event.key === "Escape") setEditing(false);
+                  onClick={() => {
+                    if (!keyboardVisible) setKeyboardVisible(true);
                   }}
+                  onChange={(event) => setDraft(clampDraft(event.target.value))}
                   className="w-full rounded-xl border border-warm-500/40 bg-warm-950/90 px-4 py-2.5 text-xl text-warm-50 placeholder:text-warm-100/35 focus:border-warm-400 focus:outline-none"
                 />
               </div>
               <button
                 type="button"
-                onClick={() => setEditing(false)}
-                className="mt-5 rounded-xl border border-white/15 bg-white/5 px-6 py-3 text-base font-medium text-warm-100 active:bg-white/15"
+                data-text-editor-action="toggle-keyboard"
+                aria-label={keyboardVisible ? t("keyboard.hide") : t("keyboard.letters")}
+                aria-pressed={keyboardVisible}
+                onClick={() => setKeyboardVisible((visible) => !visible)}
+                className={cn(
+                  "mt-5 flex size-12 shrink-0 items-center justify-center rounded-xl border transition-colors",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/80",
+                  keyboardVisible
+                    ? "border-warm-500/50 bg-warm-500/15 text-warm-200"
+                    : "border-white/15 bg-white/5 text-warm-100/75 active:bg-white/15",
+                )}
+              >
+                <Keyboard aria-hidden="true" className="size-5" />
+              </button>
+              <button
+                type="button"
+                data-text-editor-action="cancel"
+                onClick={cancel}
+                className="mt-5 rounded-xl border border-white/15 bg-white/5 px-6 py-3 text-base font-medium text-warm-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-500/80 active:bg-white/15"
               >
                 {t("settings.textEditor.cancel")}
               </button>
               <button
                 type="button"
+                data-text-editor-action="save"
                 onClick={commit}
-                className="mt-5 rounded-xl border border-warm-400/60 bg-warm-500 px-7 py-3 text-base font-semibold text-warm-950 active:bg-warm-400"
+                className="mt-5 rounded-xl border border-warm-400/60 bg-warm-500 px-7 py-3 text-base font-semibold text-warm-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warm-300 active:bg-warm-400"
               >
                 {t("settings.textEditor.save")}
               </button>
             </div>
-            <div className="mx-auto w-full max-w-4xl">
-              <VirtualKeyboard
-                value={draft}
-                onChange={(next) => setDraft(clampDraft(next))}
-                onClose={() => setEditing(false)}
-                allowShift
-                compact
-              />
-            </div>
+            {keyboardVisible ? (
+              <div className="mx-auto w-full max-w-4xl">
+                <VirtualKeyboard
+                  value={draft}
+                  onChange={(next) => setDraft(clampDraft(next))}
+                  onClose={() => {
+                    setKeyboardVisible(false);
+                    inputRef.current?.focus();
+                  }}
+                  allowShift
+                  compact
+                />
+              </div>
+            ) : null}
           </div>,
           document.body,
         )
@@ -392,6 +524,7 @@ function TextControl({ planned, onChange }: FieldProps<TextField>) {
   return (
     <>
       <FieldRow
+        rowRef={rowRef}
         planned={planned}
         label={label}
         help={help}

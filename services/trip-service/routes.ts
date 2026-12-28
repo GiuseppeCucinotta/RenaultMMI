@@ -22,14 +22,17 @@ import {
   type RouteContext,
   type RouteTable,
 } from "../shared/service-http.js";
+import type { CurrentTripSummaryResponse } from "../shared/trip-types.js";
 import { isPeriodPreset, type PeriodPreset } from "./trip/buckets.js";
+import { consumptionFrom, round } from "./trip/consumption.js";
 import type { BucketGranularity } from "./types.js";
+import type { EcoTracker } from "./eco/tracker.js";
 import type { TripQueryService } from "./query.js";
 import type { TripEngine } from "./trip/engine.js";
 import type { TripStore } from "./store/store.js";
 import type { TripPreferences } from "./types.js";
 import { validateTileCoords, type TileCache } from "./map/tile-cache.js";
-import type { TilePrefetcher } from "./map/tile-prefetcher.js";
+import type { TilePrefetcher, TilePrefetcherStatus } from "./map/tile-prefetcher.js";
 import {
   SCENARIOS,
   DriveSimulator,
@@ -63,8 +66,16 @@ export interface TripRouteDeps {
   tileCache?: TileCache | null;
   /** Optional background tile prefetcher. */
   tilePrefetcher?: TilePrefetcher | null;
+  /** Injectable epoch-ms clock for recency checks (e.g. `/api/trips/current-summary`). */
+  now?: () => number;
+  /** Optional EcoTrainer² tracker to enrich current-summary & dev simulator seeds. */
+  eco?: EcoTracker;
   logger: { log(message: string): void; warn(message: string): void };
 }
+
+const CURRENT_SUMMARY_RECENCY_MS = 30 * 60_000;
+const DIGITS_ONLY_RE = /^\d+$/;
+const PREFETCH_WAIT_TIMEOUT_MS = 5 * 60_000;
 
 function notifyDataChange(deps: TripRouteDeps): void {
   if (deps.onDataChange) deps.onDataChange();
@@ -186,6 +197,11 @@ export function createTripRoutes(deps: TripRouteDeps): RouteTable {
         return;
       }
 
+      if (sub === "current-summary") {
+        requireMethod(ctx, "GET");
+        return handleCurrentSummary(ctx, deps);
+      }
+
       if (sub === "merge") {
         requireMethod(ctx, "POST");
         return handleMerge(ctx, deps);
@@ -286,6 +302,85 @@ export function createTripRoutes(deps: TripRouteDeps): RouteTable {
 }
 
 /* -------------------------------- handlers --------------------------------- */
+
+function handleCurrentSummary(ctx: RouteContext, deps: TripRouteDeps): void {
+  // Priority 1: live driving stage in RAM with non-zero distance.
+  const active = deps.engine.activeTotals();
+  if (active !== null && active.distanceKm > 0) {
+    const consumption = consumptionFrom(active.liters, active.distanceKm);
+    const avgSpeedKmh =
+      active.movingSeconds > 0
+        ? round(active.distanceKm / (active.movingSeconds / 3600), 1)
+        : null;
+    const tripId = active.tripId > 0 ? active.tripId : null;
+    const eco = deps.eco?.summaryForCurrentTrip(tripId);
+    sendJson(ctx.res, 200, {
+      summary: {
+        tripId,
+        distanceKm: active.distanceKm,
+        liters: active.liters,
+        avgSpeedKmh,
+        avgConsumptionLPer100km: consumption.lPer100km,
+        avgConsumptionKmPerL: consumption.kmPerL,
+        isLive: true,
+        ...(eco ? eco : {}),
+      },
+    } satisfies CurrentTripSummaryResponse);
+    return;
+  }
+
+  // Priority 2: persisted active trip (must have a valid positive DB row id).
+  const status = deps.engine.status();
+  if (status.activeTripId !== null && status.activeTripId > 0) {
+    const detail = deps.query.tripDetail(status.activeTripId);
+    if (detail && detail.totalDistanceKm > 0) {
+      const eco = deps.eco?.summaryForCurrentTrip(detail.id);
+      sendJson(ctx.res, 200, {
+        summary: {
+          tripId: detail.id,
+          distanceKm: detail.totalDistanceKm,
+          liters: detail.totalFuelLiters,
+          avgSpeedKmh: detail.stats.avgSpeedKmh,
+          avgConsumptionLPer100km: detail.stats.avgConsumptionLPer100km,
+          avgConsumptionKmPerL: detail.stats.avgConsumptionKmPerL,
+          isLive: true,
+          ...(eco ? eco : {}),
+        },
+      } satisfies CurrentTripSummaryResponse);
+      return;
+    }
+  }
+
+  // Priority 3: most recent closed trip ONLY if it ended within the last 30 minutes.
+  const nowMs = (deps.now ?? Date.now)();
+  const recent = deps.store.listTrips({ limit: 10, offset: 0 }).trips;
+  const latestClosed = recent.find((trip) => trip.status === "completed");
+  if (latestClosed) {
+    const endedAt = latestClosed.endTime ?? latestClosed.startTime;
+    const ageMs = nowMs - endedAt;
+    if (ageMs <= CURRENT_SUMMARY_RECENCY_MS && ageMs >= -60_000) {
+      const detail = deps.query.tripDetail(latestClosed.id);
+      if (detail && detail.totalDistanceKm > 0) {
+        const eco = deps.eco?.summaryForCurrentTrip(detail.id);
+        sendJson(ctx.res, 200, {
+          summary: {
+            tripId: detail.id,
+            distanceKm: detail.totalDistanceKm,
+            liters: detail.totalFuelLiters,
+            avgSpeedKmh: detail.stats.avgSpeedKmh,
+            avgConsumptionLPer100km: detail.stats.avgConsumptionLPer100km,
+            avgConsumptionKmPerL: detail.stats.avgConsumptionKmPerL,
+            isLive: false,
+            ...(eco ? eco : {}),
+          },
+        } satisfies CurrentTripSummaryResponse);
+        return;
+      }
+    }
+  }
+
+  sendJson(ctx.res, 200, { summary: null } satisfies CurrentTripSummaryResponse);
+}
 
 async function handleMerge(ctx: RouteContext, deps: TripRouteDeps): Promise<void> {
   const body = await ctx.body();
@@ -505,6 +600,12 @@ async function handleDev(ctx: RouteContext, deps: TripRouteDeps): Promise<void> 
         deps.engine.ingestSample(sample);
         deps.observeOdometer(sample.odometerKm);
       });
+      if (deps.eco) {
+        const ecoTracker = deps.eco;
+        simulator.onEcoSample((ecoSample) => {
+          ecoTracker.ingestSample(ecoSample, deps.engine.activeStageContext());
+        });
+      }
       simulator.onLocationSample((sample) => deps.engine.ingestLocation(sample));
 
       if (verb === "seed") {
@@ -563,7 +664,9 @@ async function handleMap(ctx: RouteContext, deps: TripRouteDeps): Promise<void> 
   const sub = ctx.parts[2];
 
   if (sub === "tiles") {
-    requireMethod(ctx, "GET");
+    if (ctx.method !== "GET" && ctx.method !== "HEAD") {
+      throw new HttpError(405, "GET or HEAD required");
+    }
     const cache = deps.tileCache;
     if (!cache) throw new HttpError(404, "map tile cache not configured");
 
@@ -572,6 +675,13 @@ async function handleMap(ctx: RouteContext, deps: TripRouteDeps): Promise<void> 
     const rawY = ctx.parts[5]?.replace(/\.png$/i, "");
     if (!rawZ || !rawX || !rawY || ctx.parts[6] !== undefined) {
       throw new HttpError(400, "tile path must be /api/map/tiles/:z/:x/:y");
+    }
+    if (
+      !DIGITS_ONLY_RE.test(rawZ) ||
+      !DIGITS_ONLY_RE.test(rawX) ||
+      !DIGITS_ONLY_RE.test(rawY)
+    ) {
+      throw new HttpError(400, `invalid tile coordinates ${rawZ}/${rawX}/${rawY}`);
     }
 
     const z = Number(rawZ);
@@ -582,6 +692,7 @@ async function handleMap(ctx: RouteContext, deps: TripRouteDeps): Promise<void> 
     }
 
     const tile = await cache.getTile(z, x, y);
+    if (ctx.res.destroyed || ctx.res.writableEnded) return;
     if (!tile) {
       throw new HttpError(
         cache.hasUpstream ? 502 : 404,
@@ -592,11 +703,17 @@ async function handleMap(ctx: RouteContext, deps: TripRouteDeps): Promise<void> 
     ctx.res.writeHead(200, {
       "Content-Type": tile.contentType,
       "Content-Length": tile.data.byteLength,
-      "Cache-Control": "public, max-age=604800",
+      "Cache-Control":
+        tile.cacheStatus === "stale" ? "no-cache" : "public, max-age=604800",
       "X-Tile-Cache": tile.cacheStatus,
+      "Access-Control-Expose-Headers": "X-Tile-Cache",
       ...CORS_HEADERS,
     });
-    ctx.res.end(tile.data);
+    if (ctx.method === "HEAD") {
+      ctx.res.end();
+    } else {
+      ctx.res.end(tile.data);
+    }
     return;
   }
 
@@ -613,17 +730,48 @@ async function handleMap(ctx: RouteContext, deps: TripRouteDeps): Promise<void> 
 
   if (sub === "prefetch") {
     requireMethod(ctx, "POST");
-    if (!deps.tilePrefetcher) {
+    const prefetcher = deps.tilePrefetcher;
+    if (!prefetcher) {
       throw new HttpError(404, "map tile prefetcher not configured");
     }
+    const runOnce = prefetcher.runOnce as (options?: {
+      force?: boolean;
+      signal?: AbortSignal;
+    }) => Promise<TilePrefetcherStatus>;
+
     const wait = ctx.url.searchParams.get("wait") === "1";
     if (wait) {
-      const result = await deps.tilePrefetcher.runOnce();
-      sendJson(ctx.res, 200, { ok: true, prefetch: result });
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), PREFETCH_WAIT_TIMEOUT_MS);
+      timer.unref();
+      const onReqClose = (): void => {
+        if (!ctx.req.complete) controller.abort();
+      };
+      const onResClose = (): void => {
+        if (!ctx.res.writableEnded) controller.abort();
+      };
+      const onAborted = (): void => controller.abort();
+
+      ctx.req.once("close", onReqClose);
+      ctx.req.once("aborted", onAborted);
+      ctx.res.once("close", onResClose);
+      try {
+        const result = await runOnce.call(prefetcher, {
+          force: true,
+          signal: controller.signal,
+        });
+        if (ctx.res.destroyed || ctx.res.writableEnded) return;
+        sendJson(ctx.res, 200, { ok: true, prefetch: result });
+      } finally {
+        clearTimeout(timer);
+        ctx.req.off("close", onReqClose);
+        ctx.req.off("aborted", onAborted);
+        ctx.res.off("close", onResClose);
+      }
       return;
     }
-    void deps.tilePrefetcher.runOnce();
-    sendJson(ctx.res, 202, { ok: true, prefetch: deps.tilePrefetcher.status() });
+    void runOnce.call(prefetcher, { force: true });
+    sendJson(ctx.res, 202, { ok: true, prefetch: prefetcher.status() });
     return;
   }
 

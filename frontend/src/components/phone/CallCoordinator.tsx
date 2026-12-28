@@ -11,12 +11,17 @@ import { isCallInProgress, shouldPlayChime } from "@/lib/phone/pill";
  * chime while a call is incoming and the phone is not ringing in-band.
  * Renders nothing.
  */
-export function CallCoordinator() {
+interface CallCoordinatorProps {
+  /** Suppress local ringtone chime while display/system is in Standby. */
+  suppressed?: boolean;
+}
+
+export function CallCoordinator({ suppressed = false }: CallCoordinatorProps) {
   const { state, mode } = useBluetoothContext();
   const { values: settingsValues } = useSettingsContext();
   const inProgress = isCallInProgress(state.calls);
   const carRingtoneEnabled = settingsValues.audio?.carRingtone !== false;
-  const ringing = carRingtoneEnabled && shouldPlayChime(state.calls);
+  const ringing = !suppressed && carRingtoneEnabled && shouldPlayChime(state.calls);
   const lastSentRef = useRef<boolean | null>(null);
 
   useEffect(() => {

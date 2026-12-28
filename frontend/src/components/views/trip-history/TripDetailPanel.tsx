@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { GitMerge, Pencil, Scissors, Trash2 } from "lucide-react";
+import { ChevronRight, GitMerge, Leaf, Pencil, Scissors, Trash2 } from "lucide-react";
 
 import { SectionLabel } from "@/components/ui/telemetry-primitives";
 import { useDragToScroll } from "@/hooks/useDragToScroll";
 import { useI18n } from "@/i18n";
+import { ecoToneForGrade, formatEcoScore } from "@/lib/eco-view";
 import {
   formatClock,
   formatConsumptionValue,
@@ -15,6 +16,7 @@ import {
   movingRatioPct,
 } from "@/lib/trip-view";
 import { cn } from "@/lib/utils";
+import type { EcoGrade } from "@/types/eco";
 import type { ConsumptionUnit, TripDetail, TripStage } from "@/types/trip";
 
 export interface TripDetailPanelProps {
@@ -27,6 +29,9 @@ export interface TripDetailPanelProps {
   onMergeWithNext?: () => void;
   onRename: () => void;
   onDelete: () => void;
+  ecoScore?: number | null;
+  ecoGrade?: EcoGrade | null;
+  onOpenEco?: (tripId: number) => void;
   className?: string;
 }
 
@@ -51,6 +56,9 @@ export function TripDetailPanel({
   onMergeWithNext,
   onRename,
   onDelete,
+  ecoScore,
+  ecoGrade,
+  onOpenEco,
   className,
 }: TripDetailPanelProps) {
   const { t } = useI18n();
@@ -206,6 +214,33 @@ export function TripDetailPanel({
           />
         </div>
       </div>
+
+      {/* EcoTrainer² score & one-tap jump */}
+      {onOpenEco ? (
+        <button
+          type="button"
+          onClick={() => onOpenEco(detail.id)}
+          className="group flex shrink-0 items-center justify-between gap-2 rounded-xl border border-emerald-400/20 bg-emerald-500/[0.06] px-3 py-2 text-left transition-colors hover:border-emerald-400/40 hover:bg-emerald-500/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80"
+        >
+          <span className="flex items-center gap-2 text-xs font-medium text-emerald-300">
+            <Leaf className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+            <span>{t("trip.history.openEco")}</span>
+          </span>
+          <span className="flex items-center gap-1.5 text-xs tabular-nums">
+            {ecoScore !== null && ecoScore !== undefined ? (
+              <span
+                className={cn(
+                  "rounded-full border px-2 py-0.5 font-medium",
+                  ecoToneForGrade(ecoGrade).pill,
+                )}
+              >
+                {formatEcoScore(ecoScore)}/100
+              </span>
+            ) : null}
+            <ChevronRight className="h-3.5 w-3.5 text-emerald-300/70 transition-transform group-hover:translate-x-0.5" />
+          </span>
+        </button>
+      ) : null}
 
       {/* Expandable multi-leg stages list */}
       {detail.stages.length > 1 ? (

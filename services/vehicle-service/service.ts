@@ -14,8 +14,17 @@ import {
   type RouteTable,
   type ServiceSettings,
 } from "../shared/service-http.js";
+import {
+  GpsdLocationSource,
+  type GpsdLocationSample,
+  type GpsdStatus,
+} from "../shared/gpsd.js";
 import { createLogger, type Logger } from "../shared/logger.js";
-import type { VehiclePayloadV2, VehicleServiceState } from "../shared/vehicle-types.js";
+import type {
+  VehicleGpsState,
+  VehiclePayloadV2,
+  VehicleServiceState,
+} from "../shared/vehicle-types.js";
 import { VehicleCanAccumulator } from "./accumulator.js";
 import type { VehicleConfig } from "./config.js";
 import { VehicleUdpReceiver } from "./udp.js";
@@ -31,6 +40,8 @@ export interface VehicleServiceOptions {
   logger?: Logger;
   /** Injectable epoch-ms clock for deterministic tests. Default: `Date.now`. */
   now?: () => number;
+  /** Optional `gpsd` client for central GNSS fan-out over SSE. */
+  gps?: GpsdLocationSource | null;
   settings?: Partial<ServiceSettings>;
   installProcessHandlers?: boolean;
 }
@@ -40,6 +51,7 @@ export class VehicleService extends BaseMediaService<VehicleServiceState> {
   private readonly now: () => number;
   private readonly accumulator: VehicleCanAccumulator;
   private readonly udp: VehicleUdpReceiver;
+  private readonly gps: GpsdLocationSource | null;
 
   private lastPacketAt: number | null = null;
   private lastRawPacket: Buffer | null = null;
@@ -47,6 +59,9 @@ export class VehicleService extends BaseMediaService<VehicleServiceState> {
   private broadcastTimer: NodeJS.Timeout | null = null;
   private pendingBroadcast = false;
   private disconnectTimer: NodeJS.Timeout | null = null;
+  private latestGps: VehicleGpsState | null = null;
+  private unsubGpsSample: (() => void) | null = null;
+  private unsubGpsStatus: (() => void) | null = null;
 
   constructor(config: VehicleConfig, options: VehicleServiceOptions = {}) {
     const logger = options.logger ?? createLogger("vehicle");
@@ -71,6 +86,33 @@ export class VehicleService extends BaseMediaService<VehicleServiceState> {
       logger,
       onPacket: (payload, raw) => this.handlePacket(payload, raw),
     });
+
+    if (options.gps !== undefined) {
+      this.gps = options.gps;
+    } else if (config.gpsdHost) {
+      this.gps = new GpsdLocationSource({
+        host: config.gpsdHost,
+        port: config.gpsdPort,
+        sampleIntervalMs: config.gpsdSampleIntervalMs,
+        logger,
+      });
+    } else {
+      this.gps = null;
+    }
+
+    if (this.gps) {
+      this.latestGps = {
+        connected: false,
+        devicePresent: false,
+        fixMode: 0,
+        lat: null,
+        lon: null,
+        speedKmh: null,
+        headingDeg: null,
+        timestamp: null,
+        receivedAt: null,
+      };
+    }
   }
 
   /** Bound UDP port, or `null` when the receiver is stopped. */
@@ -87,20 +129,32 @@ export class VehicleService extends BaseMediaService<VehicleServiceState> {
 
   protected onStart(): void {
     this.udp.start();
+    if (this.gps) {
+      this.unsubGpsSample = this.gps.onSample((sample) => this.handleGpsSample(sample));
+      this.unsubGpsStatus = this.gps.onStatusChange((status) => this.handleGpsStatus(status));
+      this.gps.start();
+    }
   }
 
   protected onStop(): void {
     this.clearTimers();
     this.udp.stop();
+    this.unsubGpsSample?.();
+    this.unsubGpsSample = null;
+    this.unsubGpsStatus?.();
+    this.unsubGpsStatus = null;
+    this.gps?.stop();
   }
 
   protected onSuspend(): void {
     this.clearTimers();
     this.udp.stop();
+    this.gps?.stop();
   }
 
   protected onResume(): void {
     this.udp.start();
+    this.gps?.start();
   }
 
   /** A connected car keeps the service awake so telemetry never drops mid-drive. */
@@ -115,6 +169,7 @@ export class VehicleService extends BaseMediaService<VehicleServiceState> {
       udpPort: this.udp.getPort() ?? this.config.udpPort,
       lastPacketAt: this.lastPacketAt,
       frameSeq: snap.frameSeq,
+      gpsConnected: this.gps?.isConnected ?? false,
     };
   }
 
@@ -130,6 +185,7 @@ export class VehicleService extends BaseMediaService<VehicleServiceState> {
       distancePulses: snap.distancePulses,
       fuelCounterRaw: snap.fuelCounterRaw,
       fuelBurnedLiters: snap.fuelBurnedLiters,
+      ...(this.gps ? { gps: this.latestGps } : {}),
     };
   }
 
@@ -170,6 +226,53 @@ export class VehicleService extends BaseMediaService<VehicleServiceState> {
     this.lastRawPacket = raw;
     this.armDisconnectTimer();
     this.scheduleBroadcast();
+  }
+
+  private handleGpsSample(sample: GpsdLocationSample): void {
+    const nowMs = this.now();
+    const status = this.gps?.status();
+    this.latestGps = {
+      connected: status?.connected ?? true,
+      devicePresent: status?.devicePresent ?? true,
+      fixMode: status?.fixMode ?? (sample.fixQuality === 3 ? 3 : 2),
+      lat: sample.lat,
+      lon: sample.lon,
+      speedKmh: sample.speedKmh,
+      headingDeg: sample.headingDeg,
+      timestamp: sample.timestamp,
+      receivedAt: nowMs,
+    };
+    this.scheduleBroadcast();
+  }
+
+  private handleGpsStatus(status: GpsdStatus): void {
+    const prev = this.latestGps;
+    const hasValidFix = status.connected && status.fixMode >= 2;
+    const sample = hasValidFix ? status.lastSample : null;
+    const isNewSample = sample !== null && sample.timestamp !== prev?.timestamp;
+    const next: VehicleGpsState = {
+      connected: status.connected,
+      devicePresent: status.devicePresent,
+      fixMode: status.fixMode,
+      lat: sample ? sample.lat : null,
+      lon: sample ? sample.lon : null,
+      speedKmh: sample ? sample.speedKmh : null,
+      headingDeg: sample ? sample.headingDeg : null,
+      timestamp: sample ? sample.timestamp : null,
+      receivedAt: sample ? (isNewSample ? this.now() : (prev?.receivedAt ?? this.now())) : null,
+    };
+    const changed =
+      !prev ||
+      prev.connected !== next.connected ||
+      prev.devicePresent !== next.devicePresent ||
+      prev.fixMode !== next.fixMode ||
+      prev.lat !== next.lat ||
+      prev.lon !== next.lon ||
+      prev.timestamp !== next.timestamp;
+    this.latestGps = next;
+    if (changed) {
+      this.scheduleBroadcast();
+    }
   }
 
   private armDisconnectTimer(): void {

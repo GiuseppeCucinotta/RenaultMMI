@@ -31,7 +31,15 @@ export type PowerEvent =
   | { type: "driver_door_open" }
   | { type: "standby" }
   | { type: "user_tap" }
+  | { type: "reverse_engaged" }
   | { type: "force_running" };
+
+/** Renderer-facing IPC contract exposed via `window.power` in Electron. */
+export interface PowerAPI {
+  getState(): Promise<PowerLifecycleState>;
+  dispatch(event: PowerEvent): Promise<PowerLifecycleState>;
+  onStateChanged(listener: (state: PowerLifecycleState) => void): () => void;
+}
 
 export function createInitialPowerState(bootMode: BootMode = "running"): PowerLifecycleState {
   switch (bootMode) {
@@ -87,15 +95,17 @@ export function reducePowerLifecycle(
           sequenceId: state.sequenceId + 1,
         };
       }
+      // Duplicate `ignition: "ignition"` while already at ignition (e.g. waking from standby
+      // directly into ignition) is idempotent and must not skip Welcome.
+      if (state.ignition === "ignition") return state;
       if (state.phase === "welcome" || state.phase === "goodbye") {
-        // Key turned to Ignition while Welcome is holding (or engine restarted on Goodbye) -> enter MMI.
+        // Key turned from Accessory -> Ignition while Welcome is holding (or engine restarted on Goodbye) -> enter MMI.
         return {
           phase: "running",
           ignition: "ignition",
           sequenceId: state.sequenceId,
         };
       }
-      if (state.ignition === "ignition") return state;
       return { ...state, ignition: "ignition" };
     }
 
@@ -107,7 +117,11 @@ export function reducePowerLifecycle(
       };
 
     case "engine_start":
-      if (state.phase === "welcome" || state.phase === "goodbye") {
+      if (
+        state.phase === "standby" ||
+        state.phase === "welcome" ||
+        state.phase === "goodbye"
+      ) {
         return {
           phase: "running",
           ignition: "ignition",
@@ -146,6 +160,16 @@ export function reducePowerLifecycle(
       }
       return state;
 
+    case "reverse_engaged":
+      if (state.phase === "welcome" || state.phase === "goodbye") {
+        return {
+          phase: "running",
+          ignition: state.ignition === "off" ? "ignition" : state.ignition,
+          sequenceId: state.sequenceId,
+        };
+      }
+      return state;
+
     case "force_running":
       if (state.phase === "running" && state.ignition !== "off") return state;
       return {
@@ -158,8 +182,9 @@ export function reducePowerLifecycle(
 
 /**
  * Observes vehicle telemetry transitions that drive the power lifecycle:
- * - Engine starting (`engineRunning` rising edge) dismisses Welcome / Goodbye into the MMI.
+ * - Engine starting (`engineRunning` rising edge) wakes Standby and dismisses Welcome / Goodbye into the MMI.
  * - Driver door opening (`door_fl` rising edge) during Goodbye transitions straight to Standby.
+ * - Shifting into reverse (`reverseGear` rising edge) immediately dismisses Welcome so Park Assist is visible.
  */
 export function deriveVehiclePowerEvents(
   previous: VehicleState,
@@ -168,7 +193,7 @@ export function deriveVehiclePowerEvents(
 ): PowerEvent[] {
   const events: PowerEvent[] = [];
   if (
-    (currentPhase === "welcome" || currentPhase === "goodbye") &&
+    (currentPhase === "standby" || currentPhase === "welcome" || currentPhase === "goodbye") &&
     !previous.engineRunning &&
     next.engineRunning
   ) {
@@ -177,11 +202,38 @@ export function deriveVehiclePowerEvents(
   if (currentPhase === "goodbye" && !previous.open.door_fl && next.open.door_fl) {
     events.push({ type: "driver_door_open" });
   }
+  if (currentPhase === "welcome" && !previous.reverseGear && next.reverseGear) {
+    events.push({ type: "reverse_engaged" });
+  }
   return events;
 }
 
 export function isIgnitionState(value: unknown): value is IgnitionState {
   return value === "off" || value === "accessory" || value === "ignition";
+}
+
+export function isSystemPhase(value: unknown): value is SystemPhase {
+  return value === "standby" || value === "welcome" || value === "running" || value === "goodbye";
+}
+
+/** Validates an untrusted payload into a typed {@link PowerLifecycleState}. */
+export function parsePowerLifecycleState(input: unknown): PowerLifecycleState | null {
+  if (!input || typeof input !== "object") return null;
+  const raw = input as Record<string, unknown>;
+  if (
+    !isSystemPhase(raw.phase) ||
+    !isIgnitionState(raw.ignition) ||
+    typeof raw.sequenceId !== "number" ||
+    !Number.isInteger(raw.sequenceId) ||
+    raw.sequenceId < 0
+  ) {
+    return null;
+  }
+  return {
+    phase: raw.phase,
+    ignition: raw.ignition,
+    sequenceId: raw.sequenceId,
+  };
 }
 
 /** Validates an incoming IPC / BroadcastChannel payload into a typed {@link PowerEvent}. */
@@ -197,6 +249,7 @@ export function parsePowerEvent(input: unknown): PowerEvent | null {
     case "driver_door_open":
     case "standby":
     case "user_tap":
+    case "reverse_engaged":
     case "force_running":
       return { type: raw.type };
     default:

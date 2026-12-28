@@ -131,6 +131,21 @@ const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 3,
+    label: "eco-driving per-stage additive metrics and session timelines",
+    sql: `
+      CREATE TABLE IF NOT EXISTS eco_stage_metrics (
+        stage_id INTEGER PRIMARY KEY REFERENCES trip_stages(id) ON DELETE CASCADE,
+        counters_json TEXT NOT NULL,
+        timeline_json TEXT NOT NULL DEFAULT '[]',
+        overall_score REAL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_eco_stage_updated ON eco_stage_metrics(updated_at DESC);
+    `,
+  },
 ];
 
 /**

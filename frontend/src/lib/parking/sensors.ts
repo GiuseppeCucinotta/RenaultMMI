@@ -49,9 +49,13 @@ export function distanceToSensorBand(cm: number | null | undefined): SensorBand 
   return "far";
 }
 
-function sensorSide(index: number): ObstacleSide {
-  if (index === 0) return "left";
-  if (index === 3) return "right";
+const SENSOR_LATERAL_POS = [-1.5, -0.5, 0.5, 1.5] as const;
+
+function resolveClosestSide(posSum: number, count: number): ObstacleSide | null {
+  if (count === 0) return null;
+  const avg = posSum / count;
+  if (avg <= -1) return "left";
+  if (avg >= 1) return "right";
   return "center";
 }
 
@@ -64,7 +68,8 @@ export function summarizeParkingSensors(
   const distancesCm = {} as Record<SensorId, number | null>;
 
   let closestCm: number | null = null;
-  let closestSide: ObstacleSide | null = null;
+  let tiePosSum = 0;
+  let tieCount = 0;
 
   for (let i = 0; i < SENSOR_IDS.length; i += 1) {
     const id = SENSOR_IDS[i];
@@ -76,9 +81,16 @@ export function summarizeParkingSensors(
     distancesCm[id] = valid;
     bands[id] = distanceToSensorBand(valid);
 
-    if (valid !== null && (closestCm === null || valid < closestCm)) {
-      closestCm = valid;
-      closestSide = sensorSide(i);
+    if (valid !== null) {
+      const lateralPos = SENSOR_LATERAL_POS[i] ?? 0;
+      if (closestCm === null || valid < closestCm) {
+        closestCm = valid;
+        tiePosSum = lateralPos;
+        tieCount = 1;
+      } else if (valid === closestCm) {
+        tiePosSum += lateralPos;
+        tieCount += 1;
+      }
     }
   }
 
@@ -87,7 +99,7 @@ export function summarizeParkingSensors(
     distancesCm,
     closestCm,
     closestBand: distanceToSensorBand(closestCm),
-    closestSide,
+    closestSide: resolveClosestSide(tiePosSum, tieCount),
     hasObstacle: closestCm !== null,
   };
 }
@@ -98,14 +110,18 @@ export function summarizeParkingSensors(
  * switching to continuous below `35 cm`.
  */
 export function resolveBeepCadence(closestCm: number | null): BeepCadence {
-  if (closestCm === null || !Number.isFinite(closestCm) || closestCm > PDC_MAX_RANGE_CM) {
+  if (
+    closestCm === null ||
+    !Number.isFinite(closestCm) ||
+    closestCm < 0 ||
+    closestCm > PDC_MAX_RANGE_CM
+  ) {
     return { active: false, continuous: false, intervalMs: 0, urgency: 0 };
   }
-  const clamped = Math.max(0, closestCm);
-  if (clamped <= PDC_CONTINUOUS_CM) {
+  if (closestCm <= PDC_CONTINUOUS_CM) {
     return { active: true, continuous: true, intervalMs: 110, urgency: 1 };
   }
-  const t = 1 - (clamped - PDC_CONTINUOUS_CM) / (PDC_MAX_RANGE_CM - PDC_CONTINUOUS_CM);
+  const t = 1 - (closestCm - PDC_CONTINUOUS_CM) / (PDC_MAX_RANGE_CM - PDC_CONTINUOUS_CM);
   const urgency = Math.max(0, Math.min(1, t));
   const intervalMs = Math.round(680 - urgency * (680 - 125));
   return {

@@ -11,6 +11,16 @@ const listeners = new Set<() => void>();
 let sportPeaks: SportPeaks = EMPTY_SPORT_PEAKS;
 const peakListeners = new Set<() => void>();
 
+// Live vehicle-service metadata (cumulative odometer & link liveness) kept alongside
+// the vehicle snapshot rather than inside the power lifecycle store.
+export interface VehicleTelemetryMeta {
+  readonly connected: boolean;
+  readonly odometerKm: number | null;
+}
+
+let telemetryMeta: VehicleTelemetryMeta = { connected: false, odometerKm: null };
+const metaListeners = new Set<() => void>();
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -22,6 +32,13 @@ function subscribePeaks(listener: () => void): () => void {
   peakListeners.add(listener);
   return () => {
     peakListeners.delete(listener);
+  };
+}
+
+function subscribeMeta(listener: () => void): () => void {
+  metaListeners.add(listener);
+  return () => {
+    metaListeners.delete(listener);
   };
 }
 
@@ -152,4 +169,35 @@ export function resetSportPeaks(): void {
 /** Live session Sport Displays peaks; only re-renders when a new high is reached or reset. */
 export function useSportPeaks(): SportPeaks {
   return useSyncExternalStore(subscribePeaks, getSportPeaks, getSportPeaks);
+}
+
+/** Updates live vehicle-service metadata (`connected`, `odometerKm`). */
+export function setVehicleTelemetryMeta(next: {
+  connected?: boolean;
+  odometerKm?: number | null;
+}): void {
+  const connected = next.connected ?? telemetryMeta.connected;
+  const rawOdo = next.odometerKm === undefined ? telemetryMeta.odometerKm : next.odometerKm;
+  const odometerKm =
+    typeof rawOdo === "number" && Number.isFinite(rawOdo) && rawOdo >= 0 ? rawOdo : null;
+  if (connected === telemetryMeta.connected && odometerKm === telemetryMeta.odometerKm) return;
+  telemetryMeta = { connected, odometerKm };
+  metaListeners.forEach((listener) => listener());
+}
+
+/** Convenience setter kept for live odometer updates. */
+export function setVehicleOdometerKm(odometerKm: number | null): void {
+  setVehicleTelemetryMeta({ odometerKm });
+}
+
+export function getVehicleTelemetryMeta(): VehicleTelemetryMeta {
+  return telemetryMeta;
+}
+
+export function useVehicleTelemetryMeta(): VehicleTelemetryMeta {
+  return useSyncExternalStore(subscribeMeta, getVehicleTelemetryMeta, getVehicleTelemetryMeta);
+}
+
+export function useVehicleOdometerKm(): number | null {
+  return useVehicleTelemetryMeta().odometerKm;
 }

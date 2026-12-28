@@ -58,6 +58,7 @@ export class JukeboxService extends BaseMediaService<JukeboxPlaybackState> {
   private readonly config: JukeboxConfig;
   private readonly player: JukeboxPlayer;
   private library: JukeboxLibrary | null = null;
+  private pendingVolume: number | null = null;
 
   constructor(config: JukeboxConfig, options: JukeboxServiceOptions = {}) {
     super({
@@ -109,6 +110,15 @@ export class JukeboxService extends BaseMediaService<JukeboxPlaybackState> {
   protected async onResume(): Promise<void> {
     const restored = await this.player.resume();
     if (!restored) this.logger.log("nothing to restore (no album was loaded)");
+    if (this.pendingVolume !== null) {
+      const volume = this.pendingVolume;
+      this.pendingVolume = null;
+      await this.player.setVolume(volume);
+    }
+  }
+
+  protected shouldWakeOnRequest(route: string): boolean {
+    return route !== "volume";
   }
 
   protected isBusy(): boolean {
@@ -214,7 +224,19 @@ export class JukeboxService extends BaseMediaService<JukeboxPlaybackState> {
 
   private async handleVolume(ctx: RouteContext): Promise<void> {
     requireMethod(ctx, "POST");
-    await this.player.setVolume(requireNumber((await ctx.body()).volume, "volume"));
+    const volume = Math.max(
+      0,
+      Math.min(100, Math.round(requireNumber((await ctx.body()).volume, "volume"))),
+    );
+    if (this.suspended) {
+      this.pendingVolume = volume;
+      // Updates the player's stored volume without spawning mpv (mpv is stopped while suspended).
+      await this.player.setVolume(volume);
+      sendJson(ctx.res, 200, { ok: true, volume });
+      return;
+    }
+    this.pendingVolume = null;
+    await this.player.setVolume(volume);
     sendJson(ctx.res, 200, this.player.getState());
   }
 

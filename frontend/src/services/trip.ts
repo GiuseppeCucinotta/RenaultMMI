@@ -10,6 +10,12 @@ import { checkServiceHealth } from "@/services/health";
 import { TRIP_DEFAULT_BASE_URL } from "@/constants/trip";
 import type { MaintenanceChange, MaintenanceList } from "@/lib/car/maintenance";
 import type {
+  EcoLiveResponse,
+  EcoOverviewReport,
+  EcoSessionReport,
+  EcoTripReport,
+} from "@/types/eco";
+import type {
   FuelEventRecord,
   FuelPriceRecord,
   TripCoordinates,
@@ -236,6 +242,28 @@ export async function changeMaintenance(baseUrl: string, change: MaintenanceChan
 /** Tells the service the car's odometer reading (nothing on the car reports it yet). */
 export async function setOdometer(baseUrl: string, km: number): Promise<MaintenanceList> {
   return mutateJson<MaintenanceList>(`${baseUrl}/api/odometer`, "POST", { km });
+}
+
+/* ------------------------------ EcoTrainer² ------------------------------- */
+
+export async function fetchEcoSession(baseUrl: string): Promise<EcoSessionReport> {
+  return getJson<EcoSessionReport>(`${baseUrl}/api/eco/session`);
+}
+
+export async function fetchEcoLive(baseUrl: string): Promise<EcoLiveResponse> {
+  return getJson<EcoLiveResponse>(`${baseUrl}/api/eco/live`);
+}
+
+export async function fetchEcoOverview(
+  baseUrl: string,
+  preset = "30d",
+): Promise<EcoOverviewReport> {
+  const params = new URLSearchParams({ preset });
+  return getJson<EcoOverviewReport>(`${baseUrl}/api/eco/overview?${params.toString()}`);
+}
+
+export async function fetchEcoTrip(baseUrl: string, tripId: number): Promise<EcoTripReport> {
+  return getJson<EcoTripReport>(`${baseUrl}/api/eco/trips/${tripId}`);
 }
 
 /** SSE subscription to the service's small state frame. */
